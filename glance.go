@@ -12,8 +12,9 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// glanceEntry is a stretch of the day's periods worked on one project:
-// back-to-back periods of the same project and client make one.
+// glanceEntry is a period of the day, as Day at a Glance shows it. Periods
+// are never joined, even back to back on one project: a short stretch of
+// other work in one would be summarised away.
 type glanceEntry struct {
 	Start, End time.Time
 	// Captured is the time captured in it, 30 seconds a capture: time away
@@ -23,8 +24,8 @@ type glanceEntry struct {
 	Project   string
 	Reference string
 	Activity  string
-	// Descriptions is what each of its periods says was done, each once.
-	Descriptions []string
+	// Description is what was done.
+	Description string
 }
 
 // details is the entry's project, reference and client, for showing.
@@ -52,22 +53,8 @@ func glanceEntries(periods []periodSummary) []glanceEntry {
 		if err1 != nil || err2 != nil {
 			continue
 		}
-		if n := len(out); n > 0 {
-			last := &out[n-1]
-			if last.End.Equal(start) && p.Project != "" && p.Project == last.Project && p.Client == last.Client {
-				last.End = end
-				last.Captured += time.Duration(p.Captures) * captureEvery
-				if last.Reference == "" {
-					last.Reference = p.Reference
-				}
-				if !slices.Contains(last.Descriptions, p.Description) {
-					last.Descriptions = append(last.Descriptions, p.Description)
-				}
-				continue
-			}
-		}
-		out = append(out, glanceEntry{Start: start, End: end, Captured: time.Duration(p.Captures) * captureEvery, Client: p.Client, Project: p.Project,
-			Reference: p.Reference, Activity: p.Activity, Descriptions: []string{p.Description}})
+		out = append(out, glanceEntry{Start: start, End: end, Captured: time.Duration(p.Captures) * captureEvery,
+			Client: p.Client, Project: p.Project, Reference: p.Reference, Activity: p.Activity, Description: p.Description})
 	}
 	return out
 }
@@ -127,7 +114,7 @@ func (m *mainUI) glance() {
 
 func (m *mainUI) glanceRow(e glanceEntry) {
 	label := e.Start.Format("3:04") + " – " + e.End.Format("3:04 PM")
-	ui.ButtonBase().Label(label + ": " + strings.Join(e.Descriptions, "; ")).
+	ui.ButtonBase().Label(label + ": " + e.Description).
 		Style(s.Dynamic(func() s.Attr {
 			// The entry of the capture shown.
 			if i := m.index.Get(); i >= 0 {
@@ -147,9 +134,7 @@ func (m *mainUI) glanceRow(e glanceEntry) {
 			if d := e.details(); d != "" {
 				ui.Text(d).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 			}
-			for _, d := range e.Descriptions {
-				ui.Text(d).Style(s.FontSize(13))
-			}
+			ui.Text(e.Description).Style(s.FontSize(13))
 			if e.Activity != "" {
 				ui.Text(e.Activity).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 			}

@@ -95,7 +95,7 @@ Every 15 minutes, Relapse sums up what you worked on. Your whole day in one list
 
 - Each quarter hour (:00, :15, :30, :45) is summarised as one entry: what you did, the project, client, ticket and kind of work.
 - Built from everything on your screen in those 15 minutes: the windows you had open, the text on screen and what Apple Intelligence saw in your screenshots.
-- Back-to-back quarter hours on the same project join into one entry, e.g. 9:00 – 10:30 on one client.
+- Every quarter hour stays its own entry, so a quick job squeezed in between longer ones is never summarised away.
 - Shown in a panel beside your screenshots. Toggle it with the button in the title bar or ⌘T.
 - Written on your Mac by Apple Intelligence. Nothing is sent anywhere.
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"testing"
+	"time"
 )
 
 func TestGlanceEntries(t *testing.T) {
@@ -10,38 +11,24 @@ func TestGlanceEntries(t *testing.T) {
 			captureSummary: captureSummary{Project: project, Description: desc, Status: status}}
 	}
 	got := glanceEntries([]periodSummary{
-		// Back to back on relapse: one entry, each description once.
-		p("09:00", "09:15", "relapse", "Period summaries", ""),
+		// Back to back on one project, the same said of both: kept apart.
+		p("09:00", "09:15", "relapse", "Image hints", ""),
 		p("09:15", "09:30", "relapse", "Image hints", ""),
-		p("09:30", "09:45", "relapse", "Image hints", ""),
-		// Another project, then relapse again after it: entries of their own.
-		p("09:45", "10:00", "cliq", "Time entries", ""),
-		p("10:00", "10:15", "relapse", "Glance panel", ""),
-		// Not back to back: its own.
-		p("10:30", "10:45", "relapse", "Glance panel", ""),
-		// No project: never merged.
-		p("10:45", "11:00", "", "Email", ""),
-		p("11:00", "11:15", "", "Email", ""),
+		p("09:30", "09:45", "cliq", "Time entries", ""),
 		// No summary: left out.
-		p("11:15", "11:30", "", "", "declined"),
+		p("09:45", "10:00", "", "", "declined"),
 	})
-	want := []struct {
-		start, end string
-		descs      int
-	}{{"9:00", "9:45", 2}, {"9:45", "10:00", 1}, {"10:00", "10:15", 1}, {"10:30", "10:45", 1}, {"10:45", "11:00", 1}, {"11:00", "11:15", 1}}
-	if len(got) != len(want) {
-		t.Fatalf("%d entries, want %d: %+v", len(got), len(want), got)
+	if len(got) != 3 {
+		t.Fatalf("%d entries, want 3, one a period: %+v", len(got), got)
 	}
-	for i, w := range want {
-		e := got[i]
-		if e.Start.Format("3:04") != w.start || e.End.Format("3:04") != w.end || len(e.Descriptions) != w.descs {
-			t.Errorf("entry %d: %s–%s %q, want %s–%s with %d descriptions", i,
-				e.Start.Format("3:04"), e.End.Format("3:04"), e.Descriptions, w.start, w.end, w.descs)
+	for i, w := range []string{"9:00", "9:15", "9:30"} {
+		if e := got[i]; e.Start.Format("3:04") != w || e.End.Sub(e.Start) != 15*time.Minute {
+			t.Errorf("entry %d: %s–%s, want the period from %s", i, e.Start.Format("3:04"), e.End.Format("3:04"), w)
 		}
 	}
-	// The time captured, not the periods': 10 minutes of each 15.
-	if d := got[0].Captured; formatDuration(d) != "30m" || formatDuration(d*3) != "1h 30m" {
-		t.Errorf("durations %s, %s; want 30m, 1h 30m", formatDuration(d), formatDuration(d*3))
+	// The time captured, not the period's: 10 minutes of 15.
+	if d := got[0].Captured; formatDuration(d) != "10m" || formatDuration(d*9) != "1h 30m" {
+		t.Errorf("durations %s, %s; want 10m, 1h 30m", formatDuration(d), formatDuration(d*9))
 	}
 }
 
