@@ -1,7 +1,7 @@
 {
   "name": "Relapse",
   "identifier": "nz.co.nerdy.relapse",
-  "version": "8.0.0",
+  "version": "9.0.0",
   "icon": "assets/appicon.png",
   "out": "dist",
   "linux": { "webview": false },
