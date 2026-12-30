@@ -180,8 +180,8 @@ func (m *mainUI) bar(titleBar ui.Reader[ui.TitleBar]) {
 		button(nextDayIcon, "Next Day (↓)", func() { m.shiftDay(1) })
 		m.recordButton()
 		m.liveButton()
-		m.timesheetButton()
 		ui.Text(m.totalText).Style(totalLabel).Tooltip("Time captured on this day")
+		m.timesheetButton()
 	})
 }
 

@@ -80,8 +80,6 @@ var (
 	timesheetIcon  = svgIcon(`<rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M5 6h6M5 8.5h6M5 11h3.5"/>`)
 	timesheetPanel = s.Of(s.Width(340), s.NoShrink(true), s.MinHeight(0), s.Background(s.Palette.Surface),
 		s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 0, 1))
-	timesheetHeader = s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(8), s.Padding(12, 14), s.NoShrink(true),
-		s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 1, 0))
 	timesheetRow = s.Of(s.Direction(s.Vertical), s.Align(s.Stretch), s.Gap(3), s.Padding(10, 14), s.Radius(0),
 		s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 1, 0),
 		s.Hover(s.Background(s.Palette.SurfaceHover)), s.Pressed(s.Background(s.Palette.SurfacePressed)))
@@ -113,16 +111,6 @@ func (m *mainUI) toggleTimesheet() { m.showTimesheet.Set(!m.showTimesheet.Peek()
 // first capture.
 func (m *mainUI) timesheet() {
 	ui.Column().Label("Timesheet").Style(timesheetPanel).Children(func() {
-		ui.Row().Style(timesheetHeader).Children(func() {
-			ui.Text("Timesheet").Style(s.FontSize(14), s.FontWeight(s.Semibold), s.Grow(1))
-			ui.Text(func() string {
-				var total time.Duration
-				for _, e := range m.entries.Get() {
-					total += e.End.Sub(e.Start)
-				}
-				return formatDuration(total)
-			}).Style(totalLabel).Tooltip("Time summarised on this day")
-		})
 		ui.Show(func() bool { return len(m.entries.Get()) == 0 }, func() {
 			ui.Text("Nothing summarised on this day. Each quarter hour is summarised a few minutes after it ends, while Summaries are on in Settings.").
 				Style(hint, s.Padding(14))
