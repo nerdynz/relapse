@@ -51,6 +51,13 @@ func main() {
 			}
 		})
 	}
+	relapse.Capture.onPeriodSummary = func(start time.Time) {
+		mygo.RunOnMain(func() {
+			if mainView != nil {
+				mainView.periodWritten(start)
+			}
+		})
+	}
 
 	relapse.Scheduler.Every(int(captureEvery / time.Second)).Seconds().SingletonMode().Do(func() {
 		// macOS tells an app of a permission given while it runs only once it

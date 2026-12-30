@@ -129,6 +129,9 @@ func (srv *server) writePeriodSummary(ctx context.Context, model apple.Model, no
 		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`,
 		key, start.Add(periodMinutes*time.Minute).Format(time.RFC3339), bod(start).Format(time.RFC3339), len(caps),
 		summary.Client, summary.Project, summary.Reference, summary.Activity, summary.Description, summary.Status)
+	if err == nil && srv.onPeriodSummary != nil {
+		srv.onPeriodSummary(start)
+	}
 	return err
 }
 

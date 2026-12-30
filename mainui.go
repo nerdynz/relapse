@@ -35,11 +35,17 @@ type mainUI struct {
 
 	viewer *viewer
 
+	// entries is the day's timesheet, which shows while showTimesheet.
+	entries       *ui.Signal[[]timesheetEntry]
+	showTimesheet *ui.Signal[bool]
+
 	// loads counts the loads started: a load that finishes after a later
 	// one started is dropped. toLatest has the next load go to the day's
 	// latest capture.
 	loads    int
 	toLatest bool
+	// sheetLoads counts the timesheet's loads, as loads does the day's.
+	sheetLoads int
 }
 
 // dayLoader loads a day's captures and their text: the server, or a test's.
@@ -47,6 +53,7 @@ type dayLoader interface {
 	LoadCapturedDay(bod time.Time) (*CapturedDay, error)
 	LoadCaptureText(ctx context.Context, fullpath string) ([]textLine, error)
 	LoadCaptureSummary(ctx context.Context, fullpath string) (*captureSummary, error)
+	LoadPeriodSummaries(ctx context.Context, bod time.Time) ([]periodSummary, error)
 	urlAccessProblem() string
 	askURLAccess()
 }
@@ -66,7 +73,10 @@ func newMainUI(srv dayLoader) *mainUI {
 		screenRecording: ui.NewSignal(true),
 		paused:          ui.NewSignal(capturePaused.Load()),
 		viewer:          v,
-		toLatest:        true,
+		// Each load is new: no two are compared.
+		entries:       ui.NewSignalFunc[[]timesheetEntry](nil, func(a, b []timesheetEntry) bool { return false }),
+		showTimesheet: ui.NewSignal(true),
+		toLatest:      true,
 	}
 }
 
@@ -124,6 +134,7 @@ func (m *mainUI) view() {
 			return
 		}
 		m.load()
+		m.loadTimesheet()
 	})
 	// Show the capture chosen.
 	ui.Watch(func() string {
@@ -139,12 +150,16 @@ func (m *mainUI) view() {
 	ui.Shortcut(ui.Shift, ui.KeyRight, func() { m.step(10) })
 	ui.Shortcut(0, ui.KeyUp, func() { m.shiftDay(-1) })
 	ui.Shortcut(0, ui.KeyDown, func() { m.shiftDay(1) })
+	ui.Shortcut(ui.Cmd, ui.KeyT, m.toggleTimesheet)
 
 	ui.Column().Style(fill).Children(func() {
 		m.bar(c.TitleBar())
 		ui.Show(func() bool { return !m.screenRecording.Get() }, m.permissionBanner)
 		urlAccessWarning(urlAccessCheck(m.srv.urlAccessProblem), m.srv.askURLAccess, showSettingsWindow)
-		m.viewer.view(m)
+		ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Align(s.Stretch)).Children(func() {
+			m.viewer.view(m)
+			ui.Show(m.showTimesheet, m.timesheet)
+		})
 	})
 }
 
@@ -165,6 +180,7 @@ func (m *mainUI) bar(titleBar ui.Reader[ui.TitleBar]) {
 		button(nextDayIcon, "Next Day (↓)", func() { m.shiftDay(1) })
 		m.recordButton()
 		m.liveButton()
+		m.timesheetButton()
 		ui.Text(m.totalText).Style(totalLabel).Tooltip("Time captured on this day")
 	})
 }

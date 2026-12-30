@@ -71,6 +71,8 @@ type server struct {
 	browsers    *browserAccess
 	summaryWake chan struct{}
 	onSummary   func(fullpath string)
+	// onPeriodSummary is told of each period's summary written.
+	onPeriodSummary func(start time.Time)
 }
 
 func NewCaptureServer(db *sqlx.DB) *server {
