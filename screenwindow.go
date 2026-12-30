@@ -35,8 +35,7 @@ func (swb ScreenWindowBounds) ToRectangle() image.Rectangle {
 	}
 }
 
-// getScreens returns where the displays are on the desktop, in points, the
-// primary one first.
+// getScreens returns display rects in points, primary first.
 func getScreens() []image.Rectangle { return displayRects(mygo.Screen.Displays()) }
 
 func displayRects(displays []mygo.Display) []image.Rectangle {

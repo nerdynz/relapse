@@ -6,8 +6,7 @@ import (
 	"testing"
 )
 
-// TestWebpRoundTrip saves a capture scaled to 60%, and
-// reads it back as the viewer does.
+// TestWebpRoundTrip saves a capture at 60% and reads it back like the viewer.
 func TestWebpRoundTrip(t *testing.T) {
 	img := image.NewRGBA(image.Rect(0, 0, 1000, 500))
 	for y := range 500 {

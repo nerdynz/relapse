@@ -10,8 +10,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// fakeDays has captures from slot 100 to 200 of every day, and remembers
-// the days asked for.
+// fakeDays has captures in slots 100-200 of every day and records which days
+// were loaded.
 type fakeDays struct {
 	mu    sync.Mutex
 	asked []string
@@ -50,7 +50,7 @@ func (f *fakeDays) last() string {
 	return f.asked[len(f.asked)-1]
 }
 
-// settle runs frames until the day loading has shown.
+// settle runs frames until the day has loaded.
 func settle(t *testing.T, tt *ui.Tester, m *mainUI, until func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
@@ -69,7 +69,7 @@ func TestTimeline(t *testing.T) {
 	tt := ui.NewTester(m.view, 1200, 700)
 	settle(t, tt, m, func() bool { return m.day.Peek() != nil })
 
-	// Following opens on the latest capture of today.
+	// Starts following, on today's latest capture.
 	if got := m.index.Peek(); got != 200 {
 		t.Fatalf("index %d, want the latest capture, 200", got)
 	}
@@ -77,7 +77,7 @@ func TestTimeline(t *testing.T) {
 		t.Errorf("no total time in %q", tt.Texts())
 	}
 
-	// Pressing the timeline chooses the slot there, and stops following.
+	// Clicking the timeline selects that slot and stops following.
 	r, ok := tt.Find("Timeline")
 	if !ok {
 		t.Fatal("no timeline")
@@ -90,7 +90,7 @@ func TestTimeline(t *testing.T) {
 		t.Error("still following after choosing a capture")
 	}
 
-	// The arrows step 30 seconds, and change the day.
+	// Arrows step 30 seconds or a day.
 	at := m.index.Peek()
 	tt.Key(0, ui.KeyRight)
 	if m.index.Peek() != at+1 {
@@ -103,7 +103,7 @@ func TestTimeline(t *testing.T) {
 		t.Errorf("index %d on the day before, want the same time of day, %d", m.index.Peek(), at+1)
 	}
 
-	// Following again goes back to today's latest capture.
+	// Following again jumps back to today's latest.
 	if err := tt.Click("Follow Captures (⌘F)"); err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestViewerZoom(t *testing.T) {
 	x, y := before.X+before.W/4, before.Y+before.H/4
 	v.zoomAt(2, x, y)
 	after := v.imageRect(v.bitmap.Peek(), b.W, b.H)
-	// The point under the pointer stays put.
+	// Point under the cursor stays fixed.
 	if u := (x - after.X) / after.W; u < 0.249 || u > 0.251 {
 		t.Errorf("point moved to %.3f across the image, want 0.25", u)
 	}
@@ -143,8 +143,7 @@ func TestViewerZoom(t *testing.T) {
 
 func newTestImage(w, h int) *image.RGBA { return image.NewRGBA(image.Rect(0, 0, w, h)) }
 
-// TestViewerScrollZooms scrolls a touchpad over the capture: up zooms in, down
-// out, and with ⌥ it pans instead.
+// TestViewerScrollZooms: scroll up zooms in, down zooms out, ⌥ pans.
 func TestViewerScrollZooms(t *testing.T) {
 	v := newViewer()
 	tt := ui.NewTester(func() {
@@ -177,7 +176,7 @@ func TestViewerScrollZooms(t *testing.T) {
 	}
 }
 
-// TestRecordButton pauses and resumes capturing, in the narrowest window.
+// TestRecordButton toggles pause, in the narrowest window.
 func TestRecordButton(t *testing.T) {
 	t.Cleanup(func() { capturePaused.Store(false) })
 	m := newMainUI(&fakeDays{})
@@ -193,7 +192,7 @@ func TestRecordButton(t *testing.T) {
 		}
 	}
 
-	// It does nothing while macOS keeps Relapse from capturing.
+	// No-op without Screen Recording.
 	m.screenRecording.Set(false)
 	tt.Frame()
 	if err := tt.Click("Capture Screen"); err != nil {
@@ -210,8 +209,7 @@ func TestRecordButton(t *testing.T) {
 	}
 }
 
-// TestSummaryToggle hides and shows a capture's summary with the
-// button beside its time.
+// TestSummaryToggle: the button next to the time hides and shows the summary.
 func TestSummaryToggle(t *testing.T) {
 	m := newMainUI(&fakeDays{})
 	tt := ui.NewTester(m.view, 1200, 700)

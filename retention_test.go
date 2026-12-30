@@ -30,7 +30,7 @@ func TestDeleteOldCaptures(t *testing.T) {
 		if err := os.WriteFile(path, nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		// Two captures that share a file.
+		// Two captures sharing a file.
 		for row := range 2 {
 			db.MustExec(`INSERT INTO capture (row_num, fullpath, bod) VALUES (?, ?, ?)`, row, path, day.Format(time.RFC3339))
 		}
@@ -79,14 +79,14 @@ func TestUnchangedScreenSharesFile(t *testing.T) {
 	if _, again, _, size, err := srv.saveImage(img, nil); err != nil || again != first || size != 0 {
 		t.Errorf("unchanged: %s, %d bytes, %v", again, size, err)
 	}
-	// About a word of text.
+	// Roughly a word of text.
 	draw.Draw(img, image.Rect(100, 100, 180, 124), image.NewUniform(color.Black), image.Point{}, draw.Src)
 	if _, _, _, size, err := srv.saveImage(img, nil); err != nil || size == 0 {
 		t.Errorf("changed: %d bytes, %v", size, err)
 	}
 
-	// With reading text off, none is kept. (The captures of a test share a
-	// slot of 30 seconds, and so a file name: the one before's text goes.)
+	// With OCR off nothing is stored. (Test captures share a 30s slot and so a
+	// file name, which replaces the previous text.)
 	db.MustExec(`DELETE FROM capture_text`)
 	srv.settings = newSettings(Settings{})
 	draw.Draw(img, image.Rect(300, 100, 380, 124), image.NewUniform(color.Black), image.Point{}, draw.Src)
@@ -99,8 +99,8 @@ func TestUnchangedScreenSharesFile(t *testing.T) {
 	}
 }
 
-// TestDefaultExclusions gives a new settings file the password manager apps, an
-// older one them too, once, and keeps one turned back on.
+// TestDefaultExclusions: password managers are added to new and old settings
+// files once, and stay off if the user re-enables one.
 func TestDefaultExclusions(t *testing.T) {
 	dir := t.TempDir()
 	fresh := loadSettings(filepath.Join(dir, "new.json")).Get()
@@ -125,9 +125,8 @@ func TestDefaultExclusions(t *testing.T) {
 	}
 }
 
-// TestBankDefaults keeps the default banks out of the user's list: a list a
-// build copied them into loses them, still excluded; one removed stays
-// removed, and comes back when added.
+// TestBankDefaults: default banks are removed from the user's list (where an
+// old build copied them) but still excluded; removals stick until re-added.
 func TestBankDefaults(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	if err := os.WriteFile(path, []byte(`{"Rejections": ["Spotify"], "ExcludedDomains": ["example.com", "chase.com", "anz.co.nz"], "Defaults": 2}`), 0o600); err != nil {

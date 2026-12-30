@@ -20,8 +20,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// Capture is one 30-second slot of a day: a screenshot, or none (IsReal
-// false) where nothing was captured.
+// Capture is one 30 second slot in a day. IsReal is false for empty slots.
 type Capture struct {
 	RowNum           int
 	AppName          string
@@ -29,17 +28,16 @@ type Capture struct {
 	Fullpath         string
 	CaptureSizeBytes int64
 	Dt               string // RFC 3339
-	Bod              string // RFC 3339, midnight of its day
+	Bod              string // RFC 3339, start of day
 	IsReal           bool
 }
 
-// CapturedDay is a day's slots, one every 30 seconds from midnight.
+// CapturedDay has every 30 second slot from midnight.
 type CapturedDay struct {
 	Bod      string
 	Captures []*Capture
 }
 
-// CapturedMinutes is the time captured in the day: two captures a minute.
 func (d *CapturedDay) CapturedMinutes() int {
 	n := 0
 	for _, c := range d.Captures {
@@ -56,26 +54,20 @@ type server struct {
 	settings    *settingsStore
 	capturer    *ScreenCapturer
 
-	// lastImage is the capture last written, to lastPath: captures the screen
-	// has not changed since share its file.
+	// Unchanged screens reuse the last file.
 	lastImage image.Image
 	lastPath  string
 
-	// focus tells the page or file the window in front shows; nil where
-	// Relapse cannot ask. summaryWake wakes writeSummaries, which is told of each
-	// summary written by onSummary.
-	focus apple.Focus
-	model apple.Model
-	// presence tells whether the user is at the computer, nil where Relapse
-	// cannot ask; wasAway is what it last told, for the log.
-	presence apple.Presence
-	wasAway  bool
-	// browsers asks the browsers macOS allows for the tab in front,
-	// with AppleScript; nil where Relapse cannot.
-	browsers    *browserAccess
-	summaryWake chan struct{}
-	onSummary   func(fullpath string)
-	// onPeriodSummary is told of each period's summary written.
+	// Native modules are nil when unavailable.
+	focus     apple.Focus
+	model     apple.Model
+	presence  apple.Presence
+	wasAway   bool // last presence state, for logging
+	loginItem apple.LoginItem
+	browsers  *browserAccess
+
+	summaryWake     chan struct{}
+	onSummary       func(fullpath string)
 	onPeriodSummary func(start time.Time)
 }
 
@@ -102,6 +94,11 @@ func NewCaptureServer(db *sqlx.DB) *server {
 	} else {
 		logrus.Infof("no idle time: %v", err)
 	}
+	if l, err := apple.NewLoginItem(); err == nil {
+		srv.loginItem = l
+	} else {
+		logrus.Infof("no open at login: %v", err)
+	}
 	if b, err := applescript.NewBrowsers(); err == nil {
 		srv.browsers = &browserAccess{browsers: b}
 	} else {
@@ -116,15 +113,13 @@ func NewCaptureServer(db *sqlx.DB) *server {
 	return srv
 }
 
-// updateSettings changes the settings and saves them.
 func (srv *server) updateSettings(change func(*Settings)) {
 	if srv.settings.Update(change) {
 		srv.wakeSummaries()
 	}
 }
 
-// capturedApps is every app seen in a capture, and every app turned off, for
-// Settings to list: sorted, without case.
+// capturedApps is every captured or excluded app, sorted case-insensitively.
 func (srv *server) capturedApps() ([]string, error) {
 	apps := []string{}
 	err := srv.db.Select(&apps, `SELECT app_name FROM app GROUP BY app_name`)
@@ -137,7 +132,6 @@ func (srv *server) capturedApps() ([]string, error) {
 	return apps, err
 }
 
-// LoadCapturedDay returns the slots of the day starting at bod.
 func (srv *server) LoadCapturedDay(bod time.Time) (*CapturedDay, error) {
 	day := bod.Format(time.RFC3339)
 	rows, err := srv.db.Query(`
@@ -186,8 +180,8 @@ func (srv *server) CaptureScreens() (*Capture, error) {
 	if err := gp.SetDebugColor(srv.settings.Get().CoverColor()); err != nil {
 		logrus.Error("exclusion color: ", err)
 	}
-	// A page on an excluded site covers its window, labelled by the site:
-	// the window in front, or a browser window behind it.
+	// Browser windows on excluded sites are labelled with the site so they
+	// get covered too.
 	sites := srv.excludedWindows(screenWindows)
 	for _, sw := range screenWindows {
 		str := strconv.Itoa(int(sw.Layer))
@@ -255,11 +249,9 @@ func (srv *server) CaptureScreens() (*Capture, error) {
 	return capture, nil
 }
 
-// saveImage reads the text in img, whose displays are at screens, then shrinks,
-// compresses and saves it. Apps turned off in Settings must be greyed out of
-// img already, so that their text is never kept. It returns the name and path of its file, its time, and
-// the bytes it added: none when the screen is as it was, and the capture shares
-// the file of the one before.
+// saveImage OCRs img, then shrinks and saves it as webp. Exclusions must
+// already be covered so their text is never read. If the screen hasn't
+// changed it reuses the previous file and returns size 0.
 func (srv *server) saveImage(img *image.RGBA, screens []image.Rectangle) (string, string, time.Time, int64, error) {
 	now := time.Now()
 	seconds := 0
@@ -272,15 +264,15 @@ func (srv *server) saveImage(img *image.RGBA, screens []image.Rectangle) (string
 	logrus.Infof("Capturing at %s", captureTime.Format("Mon Jan 2 2006 15:04:05 -0700 MST "))
 
 	small := shrink(img)
-	// Only within a day: a day's files are deleted with it.
+	// Same day only, since files are deleted by day folder.
 	if srv.lastImage != nil && filepath.Dir(srv.lastPath) == folder && sameScreen(srv.lastImage, small) {
 		if _, err := os.Stat(srv.lastPath); err == nil {
 			return filepath.Base(srv.lastPath), srv.lastPath, captureTime, 0, nil
 		}
 	}
 
-	// From img, at the screen's own size: small text is lost once shrunk. A
-	// capture is worth saving without its text.
+	// OCR the full size image; small text is lost after shrinking. OCR
+	// failing doesn't stop the save.
 	var lines []textLine
 	textErr := errTextReadingOff
 	if srv.readsText() {
@@ -309,15 +301,13 @@ func (srv *server) saveImage(img *image.RGBA, screens []image.Rectangle) (string
 	return fileName, fullpath, captureTime, stat.Size(), nil
 }
 
-// DeleteOldCaptures deletes, for good, the captures of the days before the
-// last RetainForXDays, with their files, the text read in them and their
-// summaries, and the summaries of their periods.
+// DeleteOldCaptures deletes files, text and summaries older than KeepDays.
 func (srv *server) DeleteOldCaptures(now time.Time) error {
 	keep := srv.settings.Get().KeepDays
 	if keep < 1 {
-		return nil // not a number of days the Settings window gives
+		return nil
 	}
-	// bod starts with the local date, whatever its offset from UTC.
+	// The first 10 chars of bod are the local date.
 	cutoff := bod(now).AddDate(0, 0, -keep).Format(time.DateOnly)
 	paths := []string{}
 	if err := srv.db.Select(&paths, `SELECT DISTINCT fullpath FROM capture WHERE substr(bod, 1, 10) < ?1 AND fullpath <> ''`, cutoff); err != nil {
@@ -325,14 +315,14 @@ func (srv *server) DeleteOldCaptures(now time.Time) error {
 	}
 	folders := map[string]bool{}
 	for _, path := range paths {
-		// The rows stay if a file does, for the next run to try again.
+		// Bail before deleting rows so the next run retries.
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("delete old capture: %w", err)
 		}
 		folders[filepath.Dir(path)] = true
 	}
 	for folder := range folders {
-		_ = os.Remove(folder) // fails, as it should, on one that is not empty
+		_ = os.Remove(folder) // only removes empty folders
 	}
 	if _, err := srv.db.Exec(`DELETE FROM capture_summary WHERE fullpath IN (SELECT fullpath FROM capture WHERE substr(bod, 1, 10) < ?1)`, cutoff); err != nil {
 		return fmt.Errorf("delete summaries of old captures: %w", err)

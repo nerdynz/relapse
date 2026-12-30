@@ -14,8 +14,8 @@ import (
 	"github.com/ebitengine/purego/objc"
 )
 
-// Text is read with Vision's VNRecognizeTextRequest, called with purego so
-// that the app builds with cgo off.
+// OCR uses Vision's VNRecognizeTextRequest via purego, so we can build with
+// cgo off.
 
 type cgRect struct{ X, Y, W, H float64 }
 
@@ -37,7 +37,6 @@ var (
 	autoreleasePoolPop           func(pool uintptr)
 )
 
-// loadVision loads the frameworks, once.
 var loadVision = sync.OnceValue(func() error {
 	for _, f := range []struct {
 		fn        any
@@ -68,8 +67,7 @@ var loadVision = sync.OnceValue(func() error {
 	return nil
 })
 
-// recognizeText reads the text in img. The boxes it returns are in img's
-// coordinates.
+// recognizeText returns boxes in img coordinates.
 func recognizeText(img *image.RGBA) ([]recognizedLine, error) {
 	if img.Bounds().Empty() {
 		return nil, nil
@@ -77,7 +75,7 @@ func recognizeText(img *image.RGBA) ([]recognizedLine, error) {
 	if err := loadVision(); err != nil {
 		return nil, fmt.Errorf("load Vision: %w", err)
 	}
-	// An autorelease pool belongs to its thread.
+	// Autorelease pools are per thread.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	defer autoreleasePoolPop(autoreleasePoolPush())
@@ -92,8 +90,7 @@ func recognizeText(img *image.RGBA) ([]recognizedLine, error) {
 	req := objc.ID(objc.GetClass("VNRecognizeTextRequest")).Send(sel("new"))
 	defer req.Send(sel("release"))
 	req.Send(sel("setRecognitionLevel:"), vnTextRecognitionLevelAccurate)
-	// Correcting to dictionary words spoils the code, paths and URLs that
-	// screens are full of.
+	// Language correction mangles code, paths and URLs.
 	req.Send(sel("setUsesLanguageCorrection:"), false)
 	req.Send(sel("setPreferBackgroundProcessing:"), true)
 
@@ -135,14 +132,13 @@ func recognizeText(img *image.RGBA) ([]recognizedLine, error) {
 	return lines, nil
 }
 
-// imageBox turns a box of Vision's, from 0 to 1 with y going up, into one
-// in the image at b.
+// imageBox converts Vision's normalised, y-up box to image coordinates.
 func imageBox(r cgRect, b image.Rectangle) image.Rectangle {
 	w, h := float64(b.Dx()), float64(b.Dy())
 	return image.Rect(int(r.X*w), int((1-r.Y-r.H)*h), int((r.X+r.W)*w+0.5), int((1-r.Y)*h+0.5)).Add(b.Min).Intersect(b)
 }
 
-// newCGImage copies img into a CGImage, which the caller releases.
+// newCGImage: the caller must release it.
 func newCGImage(img *image.RGBA) uintptr {
 	w, h := img.Rect.Dx(), img.Rect.Dy()
 	pix := img.Pix
@@ -173,8 +169,7 @@ type wordRange struct {
 	at   nsRange
 }
 
-// splitWords splits a line at its spaces, with where each word is in it in
-// UTF-16 units, as an NSString counts.
+// splitWords returns each word with its UTF-16 offset (NSString indexing).
 func splitWords(line string) []wordRange {
 	var out []wordRange
 	at := uint(0)

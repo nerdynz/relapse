@@ -34,7 +34,7 @@ const (
 	captureEvery   = 30 * time.Second
 )
 
-// The windows the app shows, and the state of the main one. Main thread only.
+// Main thread only.
 var (
 	relapse     *App
 	mainWin     *mygo.Window
@@ -60,9 +60,7 @@ func main() {
 	}
 
 	relapse.Scheduler.Every(int(captureEvery / time.Second)).Seconds().SingletonMode().Do(func() {
-		// macOS tells an app of a permission given while it runs only once it
-		// starts again: until then, capturing would only fail. Nothing is
-		// captured while the user is away.
+		// Screen Recording permission only takes effect after a restart.
 		if !screenRecordingAllowed() || capturePaused.Load() || relapse.Capture.away() {
 			return
 		}
@@ -79,7 +77,7 @@ func main() {
 		})
 	})
 
-	// Hourly, and at launch, so that a Mac asleep at midnight does not miss it.
+	// Hourly rather than at midnight, in case the Mac is asleep.
 	relapse.Scheduler.Every(1).Hour().Do(func() {
 		if err := relapse.Capture.DeleteOldCaptures(time.Now()); err != nil {
 			logrus.Error(err)
@@ -94,7 +92,7 @@ func main() {
 		tray, err := mygo.NewTray(mygo.TrayOptions{
 			ID:             "relapse",
 			Icon:           trayIconPNG,
-			IconIsTemplate: true, // macOS tints it to suit a light or dark menu bar
+			IconIsTemplate: true, // tinted for light/dark menu bar
 			ToolTip:        "Relapse",
 			Menu: mygo.NewMenu([]*mygo.MenuItem{
 				{Label: "Show", Click: func(*mygo.MenuItem, *mygo.Window) { showMainWindow() }},
@@ -108,7 +106,7 @@ func main() {
 			logrus.Error("tray: ", err)
 		} else {
 			trayShown = true
-			// The record dot and macOS's permission change it too.
+			// Can also change via the record dot or permissions.
 			tray.OnMenuWillOpen(func() {
 				allowed := screenRecordingAllowed()
 				captureItem.SetEnabled(allowed)
@@ -117,7 +115,7 @@ func main() {
 		}
 		showMainWindow()
 		go func() {
-			// Asks once, the first time; after, macOS only reports.
+			// macOS only prompts the first time.
 			allowed := screencapture.Access() || screencapture.RequestAccess()
 			screenRecording.Store(allowed)
 			if !allowed {
@@ -131,8 +129,8 @@ func main() {
 			relapse.Scheduler.StartAsync()
 		}()
 	})
-	// Capturing goes on with every window closed: the tray brings one back.
-	// Without a tray, the Dock icon stays to do so.
+	// Keep capturing with no windows open. Hide the Dock icon only if there's
+	// a tray icon to get back in.
 	mygo.App.OnWindowAllClosed(func() {
 		if trayShown {
 			mygo.App.Dock.Hide()
@@ -146,7 +144,7 @@ func main() {
 	mygo.App.OnBeforeQuit(quitToBackground)
 	mygo.App.OnQuit(relapse.Stop)
 
-	// Ctrl+C, kill and mygo dev end the app, rather than leave it in the tray.
+	// Really quit on Ctrl+C / SIGTERM (e.g. mygo dev).
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	go func() {
@@ -159,24 +157,20 @@ func main() {
 	}
 }
 
-// trayShown is whether the tray icon is there to bring the app back, and to
-// quit it. Main thread only.
+// Main thread only.
 var trayShown bool
 
-// quitting is whether the app is to really quit, not go to the background.
+// quitting is set when we really quit rather than go to the background.
 var quitting atomic.Bool
 
-// quitApp ends Relapse, and with it capturing.
 func quitApp() {
 	quitting.Store(true)
 	mygo.App.Quit()
 }
 
-// quitToBackground has the Dock's Quit only close the windows, while capturing
-// goes on from the tray. The app does quit when
-// quitApp asks, when the session ends, without a tray to come back from, and
-// without the Screen Recording permission: macOS offers to quit and reopen the
-// app as the user gives it.
+// quitToBackground turns the Dock's Quit into "close windows" so capturing
+// carries on. It really quits for quitApp, logout, no tray, or no Screen
+// Recording permission (macOS quits and reopens the app when it's granted).
 func quitToBackground(e *mygo.QuitEvent) {
 	if quitting.Load() || e.SessionEnding || !trayShown || !screenRecordingAllowed() {
 		return
@@ -189,23 +183,18 @@ func quitToBackground(e *mygo.QuitEvent) {
 	}
 }
 
-// showInDock brings back the Dock icon and menu bar, hidden as the last window closed.
 func showInDock() {
 	if mygo.App.ActivationPolicy() != mygo.ActivationPolicyRegular {
 		mygo.App.Dock.Show()
 	}
 }
 
-// screenRecording is whether macOS lets Relapse capture the screen, as it
-// told at launch.
+// screenRecording is the permission as of launch.
 var screenRecording atomic.Bool
 
-// capturePaused is whether the user has paused capturing, with the record dot
-// or from the tray. It outlives the main window, but not the app: a launch starts capturing.
+// capturePaused is set from the record dot or tray. Not persisted.
 var capturePaused atomic.Bool
 
-// setCapturePaused pauses or resumes capturing from outside the main window,
-// and has its record dot show it.
 func setCapturePaused(paused bool) {
 	capturePaused.Store(paused)
 	if m := mainView; m != nil {
@@ -215,15 +204,13 @@ func setCapturePaused(paused bool) {
 
 func screenRecordingAllowed() bool { return screenRecording.Load() }
 
-// openScreenRecordingSettings opens Privacy & Security > Screen & System
-// Audio Recording in System Settings, where the user allows Relapse.
 func openScreenRecordingSettings() {
 	if err := mygo.Shell.OpenExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"); err != nil {
 		logrus.Error("open System Settings: ", err)
 	}
 }
 
-// onMainView runs fn with the main window's state, if it is open.
+// onMainView makes a menu handler that runs fn if the main window is open.
 func onMainView(fn func(m *mainUI)) func(*mygo.MenuItem, *mygo.Window) {
 	return func(*mygo.MenuItem, *mygo.Window) {
 		if mainView != nil {
@@ -245,8 +232,8 @@ func appMenu() *mygo.Menu {
 			{Role: mygo.RoleHideOthers},
 			{Role: mygo.RoleUnhide},
 			mygo.Separator(),
-			// Cmd+Q only closes the window in front: quitting, which ends
-			// capturing, has to be chosen from a menu.
+			// Cmd+Q just closes the window so capturing isn't stopped by
+			// accident.
 			{Role: mygo.RoleClose, Label: "Close Window", Accelerator: "CmdOrCtrl+Q"},
 			{Label: "Quit Relapse", Click: func(*mygo.MenuItem, *mygo.Window) { quitApp() }},
 		}},
@@ -258,8 +245,8 @@ func appMenu() *mygo.Menu {
 			mygo.Separator(),
 			{Role: mygo.RoleToggleFullScreen},
 		}},
-		// The arrow keys are the main window's shortcuts (see mainUI.view), so
-		// that the fields of other windows keep them.
+		// Arrow keys are handled in mainUI.view, not here, so text fields in
+		// other windows still get them.
 		{Label: "Navigation", Submenu: []*mygo.MenuItem{
 			{Label: "Today", Accelerator: "CmdOrCtrl+T", Click: onMainView(func(m *mainUI) { m.today() })},
 			mygo.Separator(),
@@ -384,15 +371,14 @@ func NewApp() *App {
 	}
 }
 
-// openDB opens the database at path, making the tables it lacks.
 func openDB(path string) (*sqlx.DB, error) {
-	// Text is written while captures load: wait for a lock, rather than fail.
+	// OCR writes happen while the UI reads.
 	db, err := sqlx.Connect("sqlite", path+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		return nil, fmt.Errorf("connect to database: %w", err)
 	}
 
-	// Summaries were kept as capture_entry before they were called summaries.
+	// capture_entry was the old name.
 	var old int
 	if err := db.Get(&old, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'capture_entry'`); err != nil {
 		return nil, fmt.Errorf("look for old tables: %w", err)
@@ -453,13 +439,12 @@ func openDB(path string) (*sqlx.DB, error) {
 			return nil, fmt.Errorf("create schema: %w", err)
 		}
 	}
-	// Columns added since: the window in front, and the page or file it shows.
+	// Migrations.
 	for _, column := range []string{"window_title TEXT", "location TEXT"} {
 		if _, err := db.Exec("ALTER TABLE capture ADD COLUMN " + column); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 			return nil, fmt.Errorf("add column %s: %w", column, err)
 		}
 	}
-	// What the model saw in a capture's image, since it was shown them.
 	if _, err := db.Exec("ALTER TABLE capture_summary ADD COLUMN hint TEXT"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
 		return nil, fmt.Errorf("add column hint: %w", err)
 	}

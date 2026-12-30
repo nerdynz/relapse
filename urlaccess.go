@@ -16,10 +16,9 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// urlAccessProblem says why Relapse cannot read web addresses, which website
-// exclusions need: "" when it can, or where it never could. Either
-// Accessibility or a browser's own permission is enough. A new build of the
-// app, signed apart from the last, loses both until they are given again.
+// urlAccessProblem explains why we can't read URLs (needed for site
+// exclusions), or "". Accessibility or browser permission is enough. Each
+// new differently-signed build loses both.
 func (srv *server) urlAccessProblem() string {
 	if srv.focus == nil && srv.browsers == nil {
 		return ""
@@ -35,15 +34,14 @@ func (srv *server) urlAccessProblem() string {
 	return "Relapse can't read web addresses, so excluded websites, such as your bank, are not covered in captures."
 }
 
-// askURLAccess has macOS forget the Accessibility and browser permissions it
-// keeps for Relapse, stale once the app is rebuilt, and asks for them again.
+// askURLAccess resets stale permissions from earlier builds and asks again.
 func (srv *server) askURLAccess() {
 	logrus.Info("asking again for URL access")
 	go func() {
 		srv.askAccessibility("Accessibility", "AppleEvents")
 		if srv.browsers != nil {
 			for _, b := range srv.browsers.installed() {
-				// macOS asks the user, and the call waits for the answer.
+				// Blocks until the user answers.
 				go func() {
 					logrus.Infof("URL permission for %s: %v", b.BundleID, srv.browsers.browsers.Permission(b.BundleID, true))
 				}()
@@ -52,15 +50,14 @@ func (srv *server) askURLAccess() {
 	}()
 }
 
-// askAccessibility clears what macOS keeps for Relapse under each TCC
-// service, then asks for Accessibility and opens its page in System Settings.
-// macOS shows its prompt at most once, and not at all while it still lists an
-// earlier build of Relapse, so the page is opened either way. It waits on
-// tccutil: call it off the main thread.
+// askAccessibility resets TCC for each service, asks for Accessibility and
+// opens System Settings. macOS only prompts once, and not at all while an
+// old build is listed, so we always open the page. Blocks on tccutil, so call
+// off the main thread.
 func (srv *server) askAccessibility(services ...string) {
 	if id := bundleID(); id != "" {
 		for _, service := range services {
-			// The sandbox may not allow it: asking again still helps.
+			// May fail in the sandbox; asking again still helps.
 			out, err := exec.Command("/usr/bin/tccutil", "reset", service, id).CombinedOutput()
 			if err != nil {
 				logrus.Warnf("reset %s permission for %s: %v %s", service, id, err, out)
@@ -77,7 +74,7 @@ func (srv *server) askAccessibility(services ...string) {
 	openAccessibilitySettings()
 }
 
-// bundleID is the running app's bundle identifier, "" outside a bundle.
+// bundleID is "" when not running from a bundle.
 func bundleID() string {
 	exe, err := os.Executable()
 	if err != nil {
@@ -93,8 +90,7 @@ func bundleID() string {
 	return ""
 }
 
-// accessibilityName is what System Settings calls the Accessibility
-// permission: from macOS 27, System & App Protection Override.
+// macOS 27 renamed Accessibility to System & App Protection Override.
 func accessibilityName() string {
 	v, err := syscall.Sysctl("kern.osproductversion")
 	if err != nil {
@@ -107,15 +103,14 @@ func accessibilityName() string {
 	return "Accessibility"
 }
 
-// openAccessibilitySettings opens Privacy & Security > Accessibility.
 func openAccessibilitySettings() {
 	if err := mygo.Shell.OpenExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"); err != nil {
 		logrus.Error("open System Settings: ", err)
 	}
 }
 
-// urlAccessCheck is a signal of urlAccessProblem, checked every few seconds
-// off the main thread: macOS tells of a permission given only when asked.
+// urlAccessCheck polls urlAccessProblem off the main thread, since macOS
+// doesn't notify on permission changes.
 func urlAccessCheck(check func() string) *ui.Signal[string] {
 	problem := ui.NewSignal("")
 	c := ui.Current()
@@ -133,8 +128,7 @@ func urlAccessCheck(check func() string) *ui.Signal[string] {
 	return problem
 }
 
-// urlAccessWarning is the warning, with the way to fix it, while Relapse
-// cannot read web addresses; settings shows Settings' button.
+// urlAccessWarning is the banner shown while URLs can't be read.
 func urlAccessWarning(problem *ui.Signal[string], ask func(), settings func()) {
 	asked := ui.NewSignal(false)
 	ui.Show(func() bool { return problem.Get() != "" }, func() {

@@ -11,44 +11,33 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// mainUI is the state of the main window: the day shown, the capture chosen
-// on its timeline, and the viewer showing it. Its methods run on the main
-// thread.
+// mainUI is the main window. Main thread only.
 type mainUI struct {
 	srv dayLoader
 	ctx *ui.Context
 
-	// date is midnight of the day shown; the date input edits it.
-	date *ui.Signal[time.Time]
-	// day is the day's captures once loaded: a slot every 30 seconds.
-	day *ui.Signal[*CapturedDay]
-	// index is the slot chosen, -1 until a day has loaded; hover the slot
-	// under the pointer, -1 when it is off the timeline.
-	index *ui.Signal[int]
-	hover *ui.Signal[int]
-	// following jumps to each new capture as it is taken.
-	following *ui.Signal[bool]
-	// screenRecording is false while macOS keeps Relapse from capturing.
+	date  *ui.Signal[time.Time] // midnight of the day shown
+	day   *ui.Signal[*CapturedDay]
+	index *ui.Signal[int] // selected slot, -1 before load
+	hover *ui.Signal[int] // -1 when off the timeline
+	// following jumps to each new capture (the Live button).
+	following       *ui.Signal[bool]
 	screenRecording *ui.Signal[bool]
-	// paused is whether the user has paused capturing: see capturePaused.
-	paused *ui.Signal[bool]
+	paused          *ui.Signal[bool] // mirrors capturePaused
 
 	viewer *viewer
 
-	// entries is the day at a glance, which shows while showGlance.
 	entries    *ui.Signal[[]glanceEntry]
 	showGlance *ui.Signal[bool]
 
-	// loads counts the loads started: a load that finishes after a later
-	// one started is dropped. toLatest has the next load go to the day's
-	// latest capture.
-	loads    int
-	toLatest bool
-	// sheetLoads counts the day at a glance's loads, as loads does the day's.
-	sheetLoads int
+	// loads is a generation counter; stale loads are dropped.
+	loads int
+	// toLatest makes the next load select the latest capture.
+	toLatest   bool
+	sheetLoads int // generation counter for glance loads
 }
 
-// dayLoader loads a day's captures and their text: the server, or a test's.
+// dayLoader is the server, or a fake in tests.
 type dayLoader interface {
 	LoadCapturedDay(bod time.Time) (*CapturedDay, error)
 	LoadCaptureText(ctx context.Context, fullpath string) ([]textLine, error)
@@ -70,11 +59,11 @@ func newMainUI(srv dayLoader) *mainUI {
 		index:     ui.NewSignal(-1),
 		hover:     ui.NewSignal(-1),
 		following: ui.NewSignal(true),
-		// Allowed until told otherwise, so the banner doesn't flash at launch.
+		// Assume true so the banner doesn't flash at launch.
 		screenRecording: ui.NewSignal(true),
 		paused:          ui.NewSignal(capturePaused.Load()),
 		viewer:          v,
-		// Each load is new: no two are compared.
+		// Never equal, so every load triggers an update.
 		entries:    ui.NewSignalFunc[[]glanceEntry](nil, func(a, b []glanceEntry) bool { return false }),
 		showGlance: ui.NewSignal(true),
 		toLatest:   true,
@@ -83,9 +72,9 @@ func newMainUI(srv dayLoader) *mainUI {
 
 var (
 	timeColor    = s.Hex("#86DA9D") // captured
-	currentColor = s.Hex("#f2ae57") // the capture shown
-	hoverColor   = s.Hex("#F65C26") // under the pointer
-	recordColor  = s.Hex("#e5484d") // the record dot, capturing
+	currentColor = s.Hex("#f2ae57") // selected
+	hoverColor   = s.Hex("#F65C26")
+	recordColor  = s.Hex("#e5484d")
 	trackColor   = s.LightDark(s.Hex("#d6d6d6"), s.Hex("#2a2a2a"))
 	tickColor    = s.LightDark(s.RGBA(0, 0, 0, 0.35), s.RGBA(255, 255, 255, 0.35))
 
@@ -94,13 +83,12 @@ var (
 		s.Background(s.Palette.Surface), s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 1, 0))
 	iconButton = s.Of(s.Width(30), s.Height(28), s.Radius(6), s.NoShrink(true), s.Align(s.Center), s.Justify(s.Center),
 		s.TextColor(s.Palette.Text), s.Hover(s.Background(s.Palette.SurfaceHover)), s.Pressed(s.Background(s.Palette.SurfacePressed)))
-	// The Live pill: on, it follows each new capture, and is tinted.
 	livePill = s.Of(s.Direction(s.Horizontal), s.Align(s.Center), s.Height(24), s.Padding(0, 10), s.Radius(12),
 		s.NoShrink(true), s.BorderWidth(1), s.BorderColor(s.Palette.Border), s.TextColor(s.Palette.TextMuted),
 		s.Hover(s.Background(s.Palette.SurfaceHover)), s.Pressed(s.Background(s.Palette.SurfacePressed)))
 	livePillOn = s.Of(livePill, s.Background(timeColor.Alpha(0.22)), s.BorderColor(timeColor), s.TextColor(s.Palette.Text),
 		s.Hover(s.Background(timeColor.Alpha(0.32))), s.Pressed(s.Background(timeColor.Alpha(0.4))))
-	// The record dot: solid red while capturing, a hollow ring while not.
+	// Solid when capturing, hollow when not.
 	recordDot   = s.Of(s.Width(12), s.Height(12), s.Radius(6), s.BorderWidth(1.5), s.BorderColor(s.Palette.TextMuted))
 	recordDotOn = s.Of(recordDot, s.Background(recordColor), s.BorderColor(recordColor))
 	iconSize    = s.Of(s.Width(16), s.Height(16))
@@ -127,8 +115,7 @@ func (m *mainUI) view() {
 	m.ctx = c
 	m.viewer.ctx = c
 
-	// The date input sets any time of the day: keep its midnight, and load
-	// the day whenever it changes.
+	// Normalise to midnight, then load.
 	ui.Watch(m.date.Get, func(v, _ time.Time) {
 		if b := bod(v); !b.Equal(v) {
 			m.date.Set(b)
@@ -137,7 +124,6 @@ func (m *mainUI) view() {
 		m.load()
 		m.loadGlance()
 	})
-	// Show the capture chosen.
 	ui.Watch(func() string {
 		if c := m.current(); c != nil && c.IsReal {
 			return c.Fullpath
@@ -164,8 +150,7 @@ func (m *mainUI) view() {
 	})
 }
 
-// bar is the title bar: the timeline and the controls around it, clear of
-// the window controls.
+// bar is the title bar, padded to clear the traffic lights.
 func (m *mainUI) bar(titleBar ui.Reader[ui.TitleBar]) {
 	ui.Row().DragWindow().Style(s.Dynamic(func() s.Attr {
 		b := titleBar.Get()
@@ -186,7 +171,6 @@ func (m *mainUI) bar(titleBar ui.Reader[ui.TitleBar]) {
 	})
 }
 
-// permissionBanner says why nothing is being captured, and how to fix it.
 func (m *mainUI) permissionBanner() {
 	ui.Row().Style(banner).Children(func() {
 		ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
@@ -198,8 +182,7 @@ func (m *mainUI) permissionBanner() {
 	})
 }
 
-// recordButton pauses and resumes capturing. While macOS keeps Relapse from
-// capturing it shows as off and does nothing: the banner says how to fix that.
+// recordButton toggles pause. Does nothing without Screen Recording.
 func (m *mainUI) recordButton() {
 	tip := func() string {
 		switch {
@@ -231,8 +214,7 @@ func (m *mainUI) togglePaused() {
 	m.paused.Set(paused)
 }
 
-// liveButton follows new captures as they are taken, jumping to the latest,
-// as a video player's Live does; choosing another capture turns it off.
+// liveButton follows new captures. Selecting another capture turns it off.
 func (m *mainUI) liveButton() {
 	tip := func() string {
 		if m.following.Get() {
@@ -258,9 +240,7 @@ func button(icon *ui.SVG, label string, onClick func()) ui.Element {
 		Children(func() { ui.Icon(icon).Style(iconSize) })
 }
 
-// timeline draws the day's captures as a track, a slot every 30 seconds,
-// with the hours under it. Pressing or dragging on it chooses a capture,
-// scrolling over it steps through them.
+// timeline: click/drag to select, scroll to step.
 func (m *mainUI) timeline() {
 	var el ui.Element
 	slotAt := func(x float32) int {
@@ -300,8 +280,7 @@ func (m *mainUI) timeline() {
 			}
 		}).
 		OnScroll(func(ev ui.ScrollEvent) bool {
-			// A slot for every 10 DIPs scrolled, either way: a wheel's notch
-			// moves 2 minutes.
+			// One slot per 10 points scrolled.
 			scrolled += ev.DX + ev.DY
 			if steps := int(scrolled / 10); steps != 0 {
 				scrolled -= float32(steps) * 10
@@ -331,7 +310,7 @@ func (m *mainUI) drawTimeline(p *ui.Painter, r ui.Rect) {
 	slot := track.W / float32(n)
 	slotX := func(i int) float32 { return track.X + float32(i)*slot }
 
-	// One rectangle per run of captures.
+	// One rect per run of consecutive captures.
 	p.Clip(track, 4, func() {
 		start := -1
 		for i := 0; i <= n; i++ {
@@ -345,7 +324,7 @@ func (m *mainUI) drawTimeline(p *ui.Painter, r ui.Rect) {
 		}
 	})
 
-	// The hours, labelled as often as they fit.
+	// Label every N hours, whatever fits.
 	every := 1
 	for _, e := range []int{1, 2, 3, 4, 6, 12} {
 		every = e
@@ -390,7 +369,7 @@ func hourLabel(h int) string {
 	}
 }
 
-// clockText is the time of the slot under the pointer, else the one chosen.
+// clockText shows the hovered slot's time, else the selected one.
 func (m *mainUI) clockText() string {
 	i := m.hover.Get()
 	if i < 0 {
@@ -422,7 +401,6 @@ func (m *mainUI) slotTime(i int) time.Time {
 	return m.date.Get().Add(time.Duration(i) * captureEvery)
 }
 
-// current is the capture chosen, nil while none is.
 func (m *mainUI) current() *Capture {
 	day, i := m.day.Get(), m.index.Get()
 	if day == nil || i < 0 || i >= len(day.Captures) {
@@ -431,7 +409,7 @@ func (m *mainUI) current() *Capture {
 	return day.Captures[i]
 }
 
-// seek chooses slot i, which stops following new captures.
+// seek selects slot i and stops following, unless i is the latest.
 func (m *mainUI) seek(i int) {
 	if i < 0 {
 		return
@@ -448,7 +426,7 @@ func (m *mainUI) step(by int) {
 	}
 }
 
-// shiftDay shows the day before or after, at the same time of day.
+// shiftDay keeps the same time of day.
 func (m *mainUI) shiftDay(by int) {
 	m.following.Set(false)
 	m.date.Set(m.date.Peek().AddDate(0, 0, by))
@@ -467,7 +445,6 @@ func (m *mainUI) toggleFollow() {
 	m.goToLatest()
 }
 
-// goToLatest shows today's latest capture.
 func (m *mainUI) goToLatest() {
 	today := bod(time.Now())
 	m.toLatest = true
@@ -478,7 +455,6 @@ func (m *mainUI) goToLatest() {
 	m.date.Set(today)
 }
 
-// captured is told of each capture taken.
 func (m *mainUI) captured(c *Capture) {
 	m.ctx.Post(func() {
 		if m.following.Peek() {
@@ -489,12 +465,10 @@ func (m *mainUI) captured(c *Capture) {
 	})
 }
 
-// summaryWritten is told of each capture whose summary is written.
 func (m *mainUI) summaryWritten(fullpath string) {
 	m.ctx.Post(func() { m.viewer.summaryWritten(fullpath) })
 }
 
-// load loads the day of date off the main thread, and shows it.
 func (m *mainUI) load() {
 	m.loads++
 	load, date := m.loads, m.date.Peek()
@@ -525,7 +499,7 @@ func (m *mainUI) show(day *CapturedDay) {
 	}
 	m.toLatest = false
 	if i < 0 {
-		// Nothing captured: the time it is, on today, else midnight.
+		// Nothing captured: now if today, else midnight.
 		i = 0
 		if m.date.Peek().Equal(bod(time.Now())) {
 			i = int(time.Since(m.date.Peek()) / captureEvery)

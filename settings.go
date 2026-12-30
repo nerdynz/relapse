@@ -18,32 +18,25 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// Settings is what the user sets in the Settings window, kept as JSON. A key
-// missing from the file keeps its default.
+// Settings is saved as JSON. Missing keys keep their defaults.
 type Settings struct {
-	KeepDays  int      `json:"RetainForXDays"` // captures older are deleted
-	Excluded  []string `json:"Rejections"`     // apps greyed out of captures
-	ReadText  bool     // read the text in captures, with Vision
-	Summaries bool     // summarise captures, with Apple Intelligence
-	// ExcludedDomains are sites the user added, greyed out of captures with
-	// their subdomains; RemovedDefaultDomains the default banks they removed.
+	KeepDays  int      `json:"RetainForXDays"`
+	Excluded  []string `json:"Rejections"` // app names
+	ReadText  bool     // OCR
+	Summaries bool     // Apple Intelligence
+	// ExcludedDomains are user-added (subdomains included).
+	// RemovedDefaultDomains are default banks the user removed.
 	// See AllExcludedDomains.
 	ExcludedDomains       []string
 	RemovedDefaultDomains []string `json:",omitempty"`
-	// Defaults is the version of the default exclusions merged in, so that
-	// new ones reach existing settings once, and one turned off stays off.
+	// Defaults is the defaultsVersion last merged in.
 	Defaults int
-	// ExclusionColor is the "#rrggbb" excluded windows are covered in;
-	// empty is defaultExclusionColor.
+	// ExclusionColor is "#rrggbb", or "" for defaultExclusionColor.
 	ExclusionColor string `json:",omitempty"`
 }
 
-// defaultExclusionColor is the bright pink excluded windows are covered in
-// unless the user picks another.
 const defaultExclusionColor = "#ff1493"
 
-// CoverColor is the color excluded windows are covered in: always opaque,
-// so nothing under it shows.
 func (s Settings) CoverColor() string {
 	if _, err := ParseHexColor(s.ExclusionColor); err != nil {
 		return defaultExclusionColor
@@ -51,13 +44,11 @@ func (s Settings) CoverColor() string {
 	return s.ExclusionColor
 }
 
-// defaultsVersion is raised as defaultExcluded grows, merged into the
-// user's list once. (The banks are not merged: see defaultBanks.)
+// defaultsVersion: bump when defaultExcluded grows so it's merged in once.
+// Banks aren't merged, see defaultBanks.
 const defaultsVersion = 1
 
-// defaultExcluded are apps greyed out of captures from the start: password
-// managers, and macOS's own password prompts. By the app's name, as macOS
-// gives it; an app not installed costs nothing.
+// defaultExcluded is password managers and macOS password prompts.
 var defaultExcluded = []string{
 	"1Password", "1Password 7", "Bitwarden", "Dashlane", "Enpass", "KeePassXC",
 	"KeePassium", "Keeper Password Manager", "Keychain Access", "LastPass",
@@ -74,8 +65,8 @@ func defaultSettings() Settings {
 	}
 }
 
-// settingsStore holds the settings, safe to read from any goroutine, and
-// saves them to path ("" keeps them in memory) as they change.
+// settingsStore is goroutine safe and saves to path on change ("" = memory
+// only).
 type settingsStore struct {
 	path string
 	mu   sync.Mutex
@@ -85,28 +76,26 @@ type settingsStore struct {
 func loadSettings(path string) *settingsStore {
 	st := &settingsStore{path: path, s: defaultSettings()}
 	if b, err := os.ReadFile(path); err == nil {
-		// Read over a version 0, so a file from before defaults gets them.
+		// Old files have no Defaults key.
 		st.s.Defaults = 0
 		if err := json.Unmarshal(b, &st.s); err != nil {
 			logrus.Error("read settings: ", err)
 		}
 	}
 	st.Update(func(s *Settings) {
-		// Once, so an app the user turned back on does not return.
+		// Only once, so apps the user re-enabled stay enabled.
 		if s.Defaults < 1 {
 			s.Excluded = addMissing(s.Excluded, defaultExcluded)
 		}
 		s.Defaults = max(s.Defaults, defaultsVersion)
-		// Default banks are never the user's own: a build that copied them
-		// into the list left them there.
+		// An earlier build copied the default banks into the user's list.
 		banks := defaultBankDomains()
 		s.ExcludedDomains = slices.DeleteFunc(s.ExcludedDomains, func(d string) bool { return slices.Contains(banks, d) })
 	})
 	return st
 }
 
-// AllExcludedDomains is the sites greyed out of captures: the user's, and the
-// default banks they did not remove.
+// AllExcludedDomains is the user's domains plus the default banks they kept.
 func (s Settings) AllExcludedDomains() []string {
 	all := slices.Clone(s.ExcludedDomains)
 	for _, d := range defaultBankDomains() {
@@ -126,10 +115,10 @@ func addMissing(list, more []string) []string {
 	return list
 }
 
-// newSettings is settings kept in memory only, for tests.
+// newSettings is an in-memory store for tests.
 func newSettings(s Settings) *settingsStore { return &settingsStore{s: s} }
 
-// Get returns a copy of the settings: the defaults on a nil store.
+// Get returns a copy. A nil store returns the defaults.
 func (st *settingsStore) Get() Settings {
 	if st == nil {
 		return defaultSettings()
@@ -143,8 +132,7 @@ func (st *settingsStore) Get() Settings {
 	return s
 }
 
-// Update changes the settings and, if that changed them, saves them and
-// reports true.
+// Update applies change and saves. Returns false if nothing changed.
 func (st *settingsStore) Update(change func(*Settings)) bool {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -165,7 +153,7 @@ func (st *settingsStore) Update(change func(*Settings)) bool {
 	return true
 }
 
-// writeFileAtomic writes v as JSON to path, never leaving half a file.
+// writeFileAtomic writes v as JSON via a temp file and rename.
 func writeFileAtomic(path string, v any) error {
 	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
@@ -186,11 +174,10 @@ func writeFileAtomic(path string, v any) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-// settingsUI is the Settings window. Each control writes its change
-// straight to the server's settings, which save it.
+// settingsUI is the Settings window. Controls save immediately.
 type settingsUI struct {
 	srv *server
-	// apps is every app seen in a capture, once loaded is set.
+	// apps is every app ever captured. Valid once loaded is true.
 	apps   []string
 	loaded *ui.Signal[bool]
 }
@@ -212,7 +199,6 @@ var (
 		s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 1, 0))
 )
 
-// section is a titled card of related settings.
 func section(title string, body func()) {
 	ui.Column().Style(sectionCard).Children(func() {
 		ui.Text(title).Style(sectionTitle)
@@ -237,6 +223,9 @@ func (st *settingsUI) view() {
 	ui.Column().Style(settingsPage).Children(func() {
 		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
 			ui.Column().Style(s.Width(s.Fill), s.Gap(16)).Children(func() {
+				if st.srv.loginItem != nil {
+					section("General", func() { st.openAtLogin(st.srv.loginItem) })
+				}
 				section("Captures", func() {
 					st.keeping(set)
 					st.coverColor(set)
@@ -252,7 +241,49 @@ func (st *settingsUI) view() {
 	})
 }
 
-// keeping is how long captures are kept.
+// openAtLogin is off by default (App Review requirement). macOS owns the
+// state and it can change in System Settings, so poll it.
+func (st *settingsUI) openAtLogin(item apple.LoginItem) {
+	status := ui.NewSignal(item.Status())
+	on := ui.NewSignal(status.Peek() != apple.LoginOff)
+	ui.Watch(on.Get, func(want, _ bool) {
+		if want == (status.Peek() != apple.LoginOff) {
+			return // synced from macOS, not a user change
+		}
+		if err := item.SetEnabled(want); err != nil {
+			logrus.Error("open at login: ", err)
+		}
+		status.Set(item.Status())
+		on.Set(status.Peek() != apple.LoginOff)
+	})
+	c := ui.Current()
+	var cancel func()
+	var poll func()
+	poll = func() {
+		status.Set(item.Status())
+		on.Set(status.Peek() != apple.LoginOff)
+		cancel = c.After(2*time.Second, poll)
+	}
+	cancel = c.After(2*time.Second, poll)
+	ui.OnCleanup(func() { cancel() })
+
+	ui.Row().Style(settingRow).Children(func() {
+		ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+			ui.Text("Open at login").Style(heading)
+			ui.Text(func() string {
+				if status.Get() == apple.LoginNeedsApproval {
+					return "Allow Relapse in System Settings, Login Items, so it opens when you log in."
+				}
+				return "Open Relapse when you log in, so no part of your day is missed."
+			}).Style(hint)
+		})
+		ui.Show(func() bool { return status.Get() == apple.LoginNeedsApproval }, func() {
+			ui.Button("Open Login Items…").OnClick(item.OpenSettings)
+		})
+		ui.Switch(on, "").Label("Open at login")
+	})
+}
+
 func (st *settingsUI) keeping(set Settings) {
 	days := ui.NewSignal(float64(set.KeepDays))
 	ui.Watch(days.Get, func(v, _ float64) {
@@ -267,11 +298,10 @@ func (st *settingsUI) keeping(set Settings) {
 	})
 }
 
-// coverColor is the color excluded apps and sites are covered in.
 func (st *settingsUI) coverColor(set Settings) {
 	color := ui.NewSignal(s.Hex(set.CoverColor()))
 	ui.Watch(color.Get, func(c, _ s.Color) {
-		// Opacity is dropped: a see-through cover would show what it hides.
+		// Drop alpha so the cover is always opaque.
 		hex := fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B)
 		st.srv.updateSettings(func(s *Settings) { s.ExclusionColor = hex })
 	})
@@ -284,7 +314,6 @@ func (st *settingsUI) coverColor(set Settings) {
 	})
 }
 
-// apps_ is the apps seen in captures, each with a switch.
 func (st *settingsUI) apps_(set Settings) {
 	ui.Column().Style(s.Gap(6)).Children(func() {
 		ui.Text("Capture these apps").Style(heading)
@@ -333,9 +362,8 @@ func (st *settingsUI) reading(set Settings) {
 		}
 	})
 
-	// Why summaries cannot be turned on, "" when they can; checked again every
-	// few seconds, as macOS tells of changes in System Settings only when
-	// asked.
+	// why returns the reason summaries can't be enabled, or "". Polled, since
+	// macOS doesn't notify on System Settings changes.
 	why := func() string {
 		switch {
 		case runtime.GOOS != "darwin":
@@ -343,9 +371,8 @@ func (st *settingsUI) reading(set Settings) {
 		case st.srv.model == nil:
 			return "Needs macOS 26 on a Mac with Apple silicon."
 		case !text.Peek():
-			// Peek: read as the section is built, Get would rebuild it, and
-			// the switch with it, as the switch changes. The watch below
-			// follows it.
+			// Peek, not Get: Get would rebuild the section (and the switch)
+			// on every toggle. The Watch below handles updates.
 			return "Needs reading text in captures."
 		}
 		switch err := st.srv.model.Ready(); {

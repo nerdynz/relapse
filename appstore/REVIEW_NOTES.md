@@ -58,6 +58,10 @@ rest of Relapse works without browser addresses, and uses the window title
 from ScreenCaptureKit. Please tell us, and we will resubmit with the Apple
 Events entitlements removed.
 
+**Open at login.** Off by default. The user turns it on in Settings > General
+> Open at login, which registers the app with `SMAppService.mainApp`; it then
+shows in System Settings > General > Login Items, where it can be turned off.
+
 **To test.** Grant Screen Recording when asked, and relaunch the app as macOS
 says. Captures appear in the main window from the first 30 seconds. To see the
 browser feature: Settings (Cmd+,) > turn on "Read web addresses from Safari",

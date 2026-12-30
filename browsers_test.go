@@ -11,8 +11,8 @@ import (
 	"github.com/nerdynz/relapse/modules/applescript"
 )
 
-// fakeBrowsers answers for Chrome in front, as the real module does: only
-// when it is allowed. Chrome is allowed unless denied.
+// fakeBrowsers reports Chrome in front, but only when allowed (like the real
+// module). Allowed unless denied.
 type fakeBrowsers struct {
 	front  applescript.Page
 	err    error
@@ -101,8 +101,8 @@ func TestExcludedDomain(t *testing.T) {
 	}
 }
 
-// TestExcludedPage greys out, and keeps nothing of, a page on an excluded site
-// in the browser in front, and only when macOS allows that browser.
+// TestExcludedPage: an excluded site in the front browser is covered and
+// nothing is stored, but only when that browser is allowed.
 func TestExcludedPage(t *testing.T) {
 	bank := applescript.Page{BundleID: "com.google.Chrome", App: "Google Chrome", Title: "ANZ Internet Banking", URL: "https://digital.anz.co.nz/preauth/web/service/login"}
 	w := &ScreenWindow{AppName: "Google Chrome", Title: "ANZ Internet Banking"}
@@ -122,7 +122,7 @@ func TestExcludedPage(t *testing.T) {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 	}
-	// Nothing of the page is kept: no title, no address.
+	// No title or URL stored.
 	settings := newSettings(Settings{Summaries: true, ExcludedDomains: []string{"anz.co.nz"}})
 	srv := &server{settings: settings, browsers: &browserAccess{browsers: &fakeBrowsers{front: bank}}}
 	if title, location := srv.frontWindow(w); title != "" || location != "" {
@@ -130,7 +130,7 @@ func TestExcludedPage(t *testing.T) {
 	}
 }
 
-// TestBankDomainsClean has each default bank as a user would add it.
+// TestBankDomainsClean: default banks are already in cleanDomain form.
 func TestBankDomainsClean(t *testing.T) {
 	seen := map[string]bool{}
 	for _, d := range defaultBankDomains() {
@@ -144,8 +144,8 @@ func TestBankDomainsClean(t *testing.T) {
 	}
 }
 
-// TestSettingsBankRemove removes a default bank in Settings, which stays
-// removed, and restores it.
+// TestSettingsBankRemove: removing a default bank sticks, and it can be
+// re-added.
 func TestSettingsBankRemove(t *testing.T) {
 	db, err := openDB(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -188,8 +188,8 @@ func TestSettingsBankRemove(t *testing.T) {
 	}
 }
 
-// TestExcludedPageAccessibility excludes a site Accessibility knows the
-// address of, when the browser cannot be asked, and keeps nothing of it.
+// TestExcludedPageAccessibility: falls back to the Accessibility URL when the
+// browser can't be asked.
 func TestExcludedPageAccessibility(t *testing.T) {
 	front := apple.Front{App: "Crest", Title: "ANZ Internet Banking", Location: "https://secure.anz.co.nz/IBCS/service/home"}
 	w := &ScreenWindow{AppName: "Crest", Title: "ANZ Internet Banking"}
@@ -206,8 +206,8 @@ func TestExcludedPageAccessibility(t *testing.T) {
 	}
 }
 
-// TestExcludedWindowsBehind covers a browser window on an excluded site that
-// is not in front, found by where it is, and leaves the others.
+// TestExcludedWindowsBehind: a background browser window on an excluded site
+// is matched by bounds and covered; others aren't.
 func TestExcludedWindowsBehind(t *testing.T) {
 	zed := &ScreenWindow{AppName: "Zed", Bounds: ScreenWindowBounds{X: 0, Y: 0, Width: 800, Height: 600}}
 	bank := &ScreenWindow{AppName: "Crest", Bounds: ScreenWindowBounds{X: 400, Y: 100, Width: 1200, Height: 900}}
@@ -227,8 +227,8 @@ func TestExcludedWindowsBehind(t *testing.T) {
 	}
 }
 
-// TestURLAccessProblem warns while neither Accessibility nor a browser's
-// permission lets Relapse read web addresses.
+// TestURLAccessProblem warns when neither Accessibility nor browser
+// permission is available.
 func TestURLAccessProblem(t *testing.T) {
 	settings := newSettings(Settings{})
 	srv := &server{settings: settings, focus: &fakeFocus{}}
@@ -249,7 +249,7 @@ func TestURLAccessProblem(t *testing.T) {
 	}
 }
 
-// TestAskAgain asks once a click, and says what to do next.
+// TestAskAgain: one prompt per click, and the hint text updates.
 func TestAskAgain(t *testing.T) {
 	asked := 0
 	tt := ui.NewTester(func() {

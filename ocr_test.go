@@ -17,7 +17,7 @@ import (
 	"golang.org/x/image/math/fixed"
 )
 
-// drawText draws lines of text, black on white, from at down.
+// drawText draws black text on white, starting at at.
 func drawText(t *testing.T, img *image.RGBA, size float64, at image.Point, lines ...string) {
 	t.Helper()
 	f, err := opentype.Parse(goregular.TTF)
@@ -35,8 +35,7 @@ func drawText(t *testing.T, img *image.RGBA, size float64, at image.Point, lines
 	}
 }
 
-// TestRecognizeText reads two displays with Vision, keeps the text, and
-// loads it back.
+// TestRecognizeText OCRs two displays, saves the text and loads it back.
 func TestRecognizeText(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("needs Vision")
@@ -46,7 +45,7 @@ func TestRecognizeText(t *testing.T) {
 	drawText(t, img, 26, image.Pt(100, 200), "The quick brown fox", "jumps over the dog")
 	drawText(t, img, 26, image.Pt(2000, 600), "Second display here")
 
-	// The second display is left of the main one, so its places start below 0.
+	// Second display is left of the main one, so x is negative.
 	lines, err := readText(img, []image.Rectangle{image.Rect(0, 0, 1500, 1000), image.Rect(-1500, 0, 0, 1000)})
 	if err != nil {
 		t.Fatal(err)
@@ -75,7 +74,7 @@ func TestRecognizeText(t *testing.T) {
 	if got, want := l.text(l.selected(0, 7)), "The quick brown fox\njumps over the dog"; got != want {
 		t.Errorf("read %q, want %q", got, want)
 	}
-	// Words are where they were drawn.
+	// Word boxes match where they were drawn.
 	if b := l.words[0].box; b.X < 90 || b.X > 110 || b.Y < 190 || b.Y > 225 {
 		t.Errorf("first word at %v, want about 100,210", b)
 	}
@@ -87,7 +86,7 @@ func TestRecognizeText(t *testing.T) {
 	}
 }
 
-// at makes a line of words 60 wide, 70 apart, on a capture of 1000×1000.
+// at makes a line of 60 wide words, 70 apart, in a 1000×1000 capture.
 func at(x, y int, text string) textLine {
 	place := func(v int) uint16 { return uint16(v * textScale / 1000) }
 	l := textLine{Y: place(y), H: place(20)}
@@ -97,7 +96,7 @@ func at(x, y int, text string) textLine {
 	return l
 }
 
-// twoColumns has an indented column with a sidebar beside it.
+// twoColumns: an indented column with a sidebar next to it.
 func twoColumns() []textLine {
 	return []textLine{
 		at(500, 100, "side one"), at(100, 100, "func main"),
@@ -117,7 +116,7 @@ func TestTextLayoutKeepsToColumn(t *testing.T) {
 	if got := l.text(l.selected(to, from)); got != want {
 		t.Errorf("selected %q backwards, want %q", got, want)
 	}
-	// Into the sidebar, it takes both.
+	// Dragging into the sidebar selects both.
 	to = l.wordAt(ui.Point{X: 580, Y: 135})
 	if got, want := l.text(l.selected(from, to)), "main side one\nrun it side two"; got != want {
 		t.Errorf("selected %q across, want %q", got, want)
@@ -138,7 +137,7 @@ func TestTextSelectAndCopy(t *testing.T) {
 	v.setText(newTextLayout(twoColumns(), 1000, 1000))
 	tt.Frame()
 
-	// on is where a place in the capture is in the window.
+	// on maps a capture point to window coordinates.
 	on := func(x, y float32) ui.Point {
 		b := v.el.Bounds()
 		r := v.imageRect(v.bitmap.Peek(), b.W, b.H)
@@ -156,7 +155,7 @@ func TestTextSelectAndCopy(t *testing.T) {
 		t.Errorf("copied %q, want main, run", tt.Clipboard())
 	}
 
-	// The menu copies the selection it opens on, else the word there.
+	// Context menu copies the selection, or the word under the cursor.
 	for _, c := range []struct {
 		x, y float32
 		want string
@@ -171,7 +170,7 @@ func TestTextSelectAndCopy(t *testing.T) {
 		}
 	}
 
-	// Off the text a drag pans, keeping the selection; a click drops it.
+	// Dragging off text pans and keeps the selection; a click clears it.
 	tt.Drag(on(700, 700), on(750, 700))
 	if v.pan.X == 0 {
 		t.Error("a drag off the text did not pan")
@@ -184,7 +183,7 @@ func TestTextSelectAndCopy(t *testing.T) {
 		t.Error("a click off the text kept the selection")
 	}
 
-	// A double click takes the word, a third the line, neither zooming.
+	// Double click selects a word, triple a line; neither zooms.
 	for clicks, want := range map[int]string{2: "next", 3: "next part"} {
 		tt.PressButton(on(110, 310), 0, clicks)
 		tt.ReleaseButton(on(110, 310), 0)

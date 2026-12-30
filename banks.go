@@ -1,15 +1,13 @@
 package main
 
-// bankRegion is a group of default banks, as Settings shows them.
 type bankRegion struct {
 	Name    string
 	Domains []string
 }
 
-// defaultBanks are banks' websites greyed out of captures from the start, with
-// their subdomains. They stay here, not in the settings file, which keeps
-// only those the user removed (Settings.RemovedDefaultDomains): a bank added
-// here reaches everyone who has not removed it.
+// defaultBanks are excluded out of the box (subdomains included). They live
+// here, not in settings, which only stores removals, so new banks reach
+// everyone.
 var defaultBanks = []bankRegion{
 	{"New Zealand", []string{
 		"anz.co.nz", "asb.co.nz", "bnz.co.nz", "westpac.co.nz", "kiwibank.co.nz",
@@ -61,7 +59,6 @@ var defaultBanks = []bankRegion{
 	}},
 }
 
-// defaultBankDomains is every default bank's domain.
 func defaultBankDomains() []string {
 	var all []string
 	for _, r := range defaultBanks {

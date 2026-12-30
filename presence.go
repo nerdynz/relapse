@@ -6,13 +6,12 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// awayAfter is how long without input before the user is taken to have
-// walked away, unless an app keeps the display awake.
+// awayAfter is the idle time before the user counts as away, unless the
+// display is being kept awake.
 const awayAfter = 5 * time.Minute
 
-// away reports whether the user is away from the computer, when nothing is
-// captured: the screen locked, or no input for awayAfter while no app (a
-// video, a call) keeps the display awake. Never where Relapse cannot tell.
+// away is true when the screen is locked, or idle for awayAfter with nothing
+// (video, calls) keeping the display awake. False if we can't tell.
 func (srv *server) away() bool {
 	if srv.presence == nil {
 		return false

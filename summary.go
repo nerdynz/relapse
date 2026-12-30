@@ -12,23 +12,20 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// captureSummary is what Apple's model wrote of a capture: what was being
-// worked on, with the fields a timesheet takes.
 type captureSummary struct {
 	Client      string `db:"client"`
 	Project     string `db:"project"`
 	Reference   string `db:"reference"`
 	Activity    string `db:"activity"`
 	Description string `db:"description"`
-	// Hint is what the model saw in the capture's image, "" where it saw none.
+	// Hint is the model's description of the image.
 	Hint string `db:"hint"`
-	// Status is "" for a summary written; else why there is none: "excluded"
-	// for an app turned off in Settings, "declined" for one the model would
-	// not write, "failed" for an error.
+	// Status is "" on success, otherwise "excluded", "declined" (model
+	// refused) or "failed".
 	Status string `db:"status"`
 }
 
-// details is the summary's fields but its description, for showing.
+// details joins project, reference and client for display.
 func (e *captureSummary) details() string {
 	var parts []string
 	for _, p := range []string{e.Project, e.Reference, e.Client} {
@@ -39,24 +36,17 @@ func (e *captureSummary) details() string {
 	return strings.Join(parts, "  ·  ")
 }
 
-// errNoSummaryToWrite is every capture read having its summary;
-// errSummariesOff summaries being off in Settings.
 var (
 	errNoSummaryToWrite = errors.New("no summary to write")
 	errSummariesOff     = errors.New("summaries are off")
 )
 
-// writesSummaries reports whether summaries are written, as Settings
-// has it: off until turned on.
 func (srv *server) writesSummaries() bool {
 	return srv.settings.Get().Summaries
 }
 
-// writeSummaries writes the summaries of the periods over, then of the
-// captures whose text has been read, the newest first, for as long as the app
-// runs. It waits for wake, sent as
-// each capture is saved, when there is none to write or the model cannot be
-// used.
+// writeSummaries is the summary loop. Periods first, then captures, newest
+// first. When idle or blocked it sleeps until woken (each capture) or 10 min.
 func (srv *server) writeSummaries(model apple.Model, wake <-chan struct{}) {
 	var last error
 	for {
@@ -74,7 +64,7 @@ func (srv *server) writeSummaries(model apple.Model, wake <-chan struct{}) {
 		switch {
 		case errors.Is(err, errNoSummaryToWrite), errors.Is(err, errSummariesOff):
 		case errors.Is(err, apple.ErrBusy):
-			// macOS limits an app in the background: back off, whatever wakes.
+			// Rate limited in the background. Back off regardless of wakes.
 			time.Sleep(2 * time.Minute)
 			continue
 		default:
@@ -90,7 +80,7 @@ func (srv *server) writeSummaries(model apple.Model, wake <-chan struct{}) {
 	}
 }
 
-// writeSummary writes the summary of the newest capture without one.
+// writeSummary summarises the newest OCR'd capture without a summary.
 func (srv *server) writeSummary(ctx context.Context, model apple.Model) error {
 	if !srv.writesSummaries() {
 		return errSummariesOff
@@ -123,7 +113,7 @@ func (srv *server) writeSummary(ctx context.Context, model apple.Model) error {
 
 	var summary captureSummary
 	if slices.Contains(srv.settings.Get().Excluded, c.App) {
-		// Its window is greyed out: the text left is of what is behind it.
+		// Window is covered, so any text is from whatever is behind it.
 		summary.Status = "excluded"
 	} else {
 		start := time.Now()
@@ -137,7 +127,7 @@ func (srv *server) writeSummary(ctx context.Context, model apple.Model) error {
 			summary.Status = "declined"
 		case errors.Is(err, apple.ErrBusy), errors.Is(err, apple.ErrNotReady), errors.Is(err, apple.ErrNotEnabled),
 			errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
-			return err // to try again
+			return err // retry
 		default:
 			logrus.Errorf("summary of %s: %v", c.Fullpath, err)
 			summary.Status = "failed"
@@ -152,7 +142,6 @@ func (srv *server) writeSummary(ctx context.Context, model apple.Model) error {
 	return err
 }
 
-// wakeSummaries has writeSummaries look for a capture to summarise.
 func (srv *server) wakeSummaries() {
 	select {
 	case srv.summaryWake <- struct{}{}:
@@ -160,8 +149,7 @@ func (srv *server) wakeSummaries() {
 	}
 }
 
-// LoadCaptureSummary returns the summary of the capture at fullpath, nil while it
-// has none.
+// LoadCaptureSummary returns nil, nil if there's no summary yet.
 func (srv *server) LoadCaptureSummary(ctx context.Context, fullpath string) (*captureSummary, error) {
 	e := &captureSummary{}
 	err := srv.db.GetContext(ctx, e, `SELECT COALESCE(client, '') AS client, COALESCE(project, '') AS project,
@@ -174,15 +162,14 @@ func (srv *server) LoadCaptureSummary(ctx context.Context, fullpath string) (*ca
 	return e, err
 }
 
-// frontWindow returns the title of the window in front, w, and the web page
-// or file it shows, as far as macOS tells: none of an app turned off in
-// Settings, nor any while summaries are off, which alone use them.
+// frontWindow returns the title and URL/file of the front window. Empty for
+// excluded apps/sites, or when summaries are off (nothing else uses them).
 func (srv *server) frontWindow(w *ScreenWindow) (title, location string) {
 	if !srv.writesSummaries() || slices.Contains(srv.settings.Get().Excluded, w.AppName) {
 		return "", ""
 	}
 	title = w.Title
-	// The browser itself, if the user turned it on, knows its tab best.
+	// Prefer asking the browser directly, if enabled.
 	if srv.browsers != nil {
 		if p, ok := srv.browsers.front(); ok && p.App == w.AppName {
 			if excludedDomain(p.URL, srv.settings.Get().AllExcludedDomains()) != "" {
@@ -197,7 +184,7 @@ func (srv *server) frontWindow(w *ScreenWindow) (title, location string) {
 		}
 	}
 	if srv.focus != nil && srv.focus.Trusted(false) {
-		// Only if Accessibility's app in front is the window's.
+		// Make sure Accessibility is looking at the same app.
 		if f, err := srv.focus.Front(); err == nil && f.App == w.AppName {
 			if f.Title != "" {
 				title = f.Title
@@ -205,7 +192,7 @@ func (srv *server) frontWindow(w *ScreenWindow) (title, location string) {
 			location = f.Location
 		}
 	}
-	// Accessibility's address too: nothing of an excluded site is kept.
+	// Check the Accessibility URL against exclusions too.
 	if excludedDomain(location, srv.settings.Get().AllExcludedDomains()) != "" {
 		return "", ""
 	}

@@ -13,7 +13,6 @@ import (
 	"strings"
 )
 
-// recognizedLine is a line of text as recognizeText finds it, word by word.
 type recognizedLine []recognizedWord
 
 type recognizedWord struct {
@@ -21,9 +20,8 @@ type recognizedWord struct {
 	box  image.Rectangle
 }
 
-// textLine is a line of text in a capture, as the database keeps it. Places
-// go from 0 to textScale across the capture and down it, so they hold
-// whatever size the capture is saved at.
+// textLine is how OCR lines are stored. Coordinates are 0..textScale so they
+// don't depend on the saved image size.
 type textLine struct {
 	Y     uint16     `json:"y"`
 	H     uint16     `json:"h"`
@@ -38,20 +36,17 @@ type textWord struct {
 
 const textScale = 65535
 
-// textReading is whether this platform can read text in captures: Vision is
-// macOS's.
+// textReading: Vision is macOS only.
 const textReading = runtime.GOOS == "darwin"
 
 var errTextReadingOff = errors.New("reading text is off")
 
-// readsText reports whether captures' text is read, as Settings has it.
 func (srv *server) readsText() bool {
 	return textReading && srv.settings.Get().ReadText
 }
 
-// readText reads the text in img, a capture of the displays at screens (as
-// CaptureImage returns them). It reads each display on its own: Vision misses
-// small text in an image as large as several.
+// readText OCRs each display separately; Vision misses small text in very
+// large images.
 func readText(img *image.RGBA, screens []image.Rectangle) ([]textLine, error) {
 	var desktop image.Rectangle
 	for _, r := range screens {
@@ -106,8 +101,7 @@ func (srv *server) saveCaptureText(fullpath string, lines []textLine) error {
 	return err
 }
 
-// LoadCaptureText returns the text read in the capture at fullpath, none if
-// it has not been read.
+// LoadCaptureText returns nil if the capture hasn't been read.
 func (srv *server) LoadCaptureText(ctx context.Context, fullpath string) ([]textLine, error) {
 	var packed []byte
 	err := srv.db.QueryRowContext(ctx, "SELECT lines FROM capture_text WHERE fullpath = ?1", fullpath).Scan(&packed)

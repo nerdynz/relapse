@@ -12,10 +12,9 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// browserAccess asks the browser in front for its tab, with AppleScript,
-// when macOS allows it: the user allows each browser in System Settings.
-// It keeps the last page read, which Settings shows, so the user sees
-// exactly what is kept.
+// browserAccess gets the front tab via AppleScript where the user has
+// allowed it. Keeps the last page read so Settings can show exactly what's
+// stored.
 type browserAccess struct {
 	browsers applescript.Browsers
 
@@ -27,14 +26,13 @@ type browserAccess struct {
 	installedList []applescript.Browser
 }
 
-// installed is the browsers Relapse knows on this Mac, looked up once.
+// installed is cached after the first call.
 func (a *browserAccess) installed() []applescript.Browser {
 	a.installedOnce.Do(func() { a.installedList = a.browsers.Installed() })
 	return a.installedList
 }
 
-// allowed is the bundle IDs of the installed browsers macOS lets Relapse
-// ask, without asking the user anything.
+// allowed returns installed browsers with permission, without prompting.
 func (a *browserAccess) allowed() []string {
 	var ids []string
 	for _, b := range a.installed() {
@@ -45,8 +43,8 @@ func (a *browserAccess) allowed() []string {
 	return ids
 }
 
-// front returns the tab in front, if the app in front is a browser macOS
-// lets Relapse ask; else ok is false, without asking anything.
+// front returns the front tab if the front app is an allowed browser.
+// Never prompts.
 func (a *browserAccess) front() (page applescript.Page, ok bool) {
 	allowed := a.allowed()
 	if len(allowed) == 0 {
@@ -72,8 +70,6 @@ func (a *browserAccess) lastRead() (applescript.Page, time.Time) {
 	return a.last, a.lastAt
 }
 
-// browsersUI is the Settings section on reading the address of the tab in
-// front: the user allows each browser in System Settings.
 func (st *settingsUI) browsersUI() {
 	a := st.srv.browsers
 	if a == nil || len(a.installed()) == 0 {
@@ -108,8 +104,8 @@ func (st *settingsUI) browsersUI() {
 	})
 }
 
-// askAll has macOS ask the user about each open browser not yet answered,
-// then opens the page of System Settings where the user allows the rest. It waits on the user: call it off the main thread.
+// askAll prompts for each open browser not yet asked, then opens System
+// Settings for the rest. Blocks on the user, so call off the main thread.
 func (a *browserAccess) askAll() {
 	for _, b := range a.installed() {
 		if a.browsers.Permission(b.BundleID, false) == applescript.NotAsked {
@@ -119,10 +115,8 @@ func (a *browserAccess) askAll() {
 	openBrowserSettings()
 }
 
-// openBrowserSettings opens the page of Privacy & Security where the user
-// allows or stops Relapse sending each browser Apple Events: from macOS 27,
-// System & App Protection Override, where Relapse lists the apps it may
-// control; before, Automation.
+// openBrowserSettings opens Automation (or System & App Protection Override
+// on macOS 27+).
 func openBrowserSettings() {
 	if accessibilityName() != "Accessibility" {
 		openAccessibilitySettings()

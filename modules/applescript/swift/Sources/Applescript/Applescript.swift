@@ -2,17 +2,16 @@ import AppKit
 import CoreServices
 import Foundation
 
-// The browsers Relapse can ask, and the AppleScript that reads the active tab
-// of the front window: {address, title, window mode}. Only this script is
-// ever sent, read-only, and only to a browser the user turned on.
+// Supported browsers and the read-only script sent to them, returning
+// {url, title, window mode}. Only sent to browsers the user enabled.
 
 private struct Known {
     let bundleID: String
     let script: (String) -> String
 }
 
-/// Chromium's browsers share Chrome's terms; `mode` is "incognito" for a
-/// private window, where the browser has it.
+/// Chromium browsers use Chrome's terms. mode is "incognito" for private
+/// windows where supported.
 private func chromium(_ id: String) -> String {
     """
     with timeout of 2 seconds
@@ -30,11 +29,10 @@ private func chromium(_ id: String) -> String {
     """
 }
 
-/// Chromium's script in Chrome's raw codes, for a browser that ships
-/// Chrome's dictionary without telling macOS where it is (no
-/// OSAScriptingDefinition in its Info.plist), as Crest: its terms do not
-/// compile by name. Crest does not answer `count of windows`: no window is
-/// the error of asking for the front one.
+/// The Chromium script using raw Apple Event codes, for browsers like Crest
+/// that ship Chrome's dictionary without OSAScriptingDefinition in Info.plist,
+/// so terms don't compile by name. Crest also doesn't answer count of windows,
+/// so no window shows up as an error getting the front one.
 private func chromiumCodes(_ id: String) -> String {
     """
     with timeout of 2 seconds
@@ -55,7 +53,7 @@ private func chromiumCodes(_ id: String) -> String {
     """
 }
 
-/// Safari does not tell its private windows apart.
+/// Safari doesn't report private windows.
 private func safari(_ id: String) -> String {
     """
     with timeout of 2 seconds
@@ -95,7 +93,7 @@ private let known: [Known] = [
 func makeBrowsers() throws -> any Browsers { AppleScriptBrowsers() }
 
 final class AppleScriptBrowsers: Browsers, @unchecked Sendable {
-    /// Scripts compiled once per browser; touched on the main thread only.
+    /// Compiled once per browser. Main thread only.
     private var compiled: [String: NSAppleScript] = [:]
 
     func installed() -> [Browser] {
@@ -125,8 +123,7 @@ final class AppleScriptBrowsers: Browsers, @unchecked Sendable {
               allowed.contains(id), let k = known.first(where: { $0.bundleID == id }) else {
             throw ApplescriptError.notAllowed
         }
-        // Never let a capture be what makes macOS ask the user: only the
-        // button in Settings asks.
+        // Never prompt from a capture. Only the Settings button prompts.
         guard permission(bundleID: id, ask: false) == .granted else { throw ApplescriptError.notAllowed }
 
         let script: NSAppleScript
@@ -152,8 +149,7 @@ final class AppleScriptBrowsers: Browsers, @unchecked Sendable {
     }
 }
 
-/// A file as its path; a web page without its query and fragment, which may
-/// hold tokens and searches, or a user and password.
+/// File path, or URL without query, fragment or credentials.
 func tidy(_ location: String) -> String {
     guard let url = URL(string: location), let scheme = url.scheme else { return location }
     if scheme == "file" { return url.path }

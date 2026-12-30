@@ -14,40 +14,34 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// A period is a quarter of an hour of captures, from :00, :15, :30 or :45,
-// summarised as one, from the text read in all of them: a timesheet entry.
+// Periods are 15 minute blocks starting on :00, :15, :30 and :45. Each gets
+// one summary built from all of its captures' OCR text.
 const periodMinutes = 15
 
 const (
-	// periodWindows is the most windows a period's summary is told of.
-	periodWindows = 8
-	// periodTextChars is the most screen text a period's summary is given,
-	// what was seen in its images first, then the text read: Apple's model
-	// takes 4,096 tokens, the windows and its answer included.
+	periodWindows = 8 // max windows sent to the model
+	// Max chars of hints + OCR text. The model's context is 4096 tokens
+	// including the prompt and answer.
 	periodTextChars = 6000
 	periodHintChars = 1500
-	// periodWait is how long after its end a period waits for its captures'
-	// summaries, and what was seen in them, before it is summarised without.
+	// periodWait is how long to wait for capture summaries (and their hints)
+	// before summarising the period without them.
 	periodWait = 5 * time.Minute
 )
 
-// periodStartSQL is the start of the period of capture c, as RFC 3339 in
-// the capture's own offset: its dt with the minutes rounded down.
+// periodStartSQL rounds c.dt down to its period start, keeping its offset.
 var periodStartSQL = fmt.Sprintf(`substr(c.dt, 1, 14) || printf('%%02d', CAST(substr(c.dt, 15, 2) AS INTEGER) / %d * %d) || ':00' || substr(c.dt, 20)`,
 	periodMinutes, periodMinutes)
 
-// periodSummary is a period's summary, with its time.
 type periodSummary struct {
-	Start string `db:"start"` // RFC 3339
-	End   string `db:"end"`   // RFC 3339
-	// Captures is how many captures were summarised, 30 seconds each.
-	Captures int `db:"captures"`
+	Start    string `db:"start"` // RFC 3339
+	End      string `db:"end"`   // RFC 3339
+	Captures int    `db:"captures"`
 	captureSummary
 }
 
-// writePeriodSummary writes the summary of the newest period that is over
-// and has none, from the windows, images and text of its captures. Only periods of
-// the last hour: summaries are kept up with, not written of the past.
+// writePeriodSummary summarises the newest finished period that doesn't have
+// a summary yet. Only looks back an hour; no backfill.
 func (srv *server) writePeriodSummary(ctx context.Context, model apple.Model, now time.Time) error {
 	if !srv.writesSummaries() {
 		return errSummariesOff
@@ -95,8 +89,8 @@ func (srv *server) writePeriodSummary(ctx context.Context, model apple.Model, no
 	if err != nil {
 		return fmt.Errorf("load period %s: %w", key, err)
 	}
-	// Its captures' summaries are written as they are taken, so are wanted
-	// only a moment, unless the model is held up.
+	// Capture summaries normally land within seconds. Give up waiting after
+	// periodWait.
 	if slices.ContainsFunc(caps, func(c periodCapture) bool { return c.Pending }) &&
 		now.Before(start.Add(periodMinutes*time.Minute+periodWait)) {
 		return errNoSummaryToWrite
@@ -105,7 +99,7 @@ func (srv *server) writePeriodSummary(ctx context.Context, model apple.Model, no
 	in := periodShown(caps, srv.settings.Get().Excluded)
 	var summary captureSummary
 	if len(in.Windows) == 0 {
-		summary.Status = "excluded" // every capture of an app turned off
+		summary.Status = "excluded" // all captures were excluded apps
 	} else {
 		begun := time.Now()
 		e, err := model.SummarizePeriod(ctx, in)
@@ -118,7 +112,7 @@ func (srv *server) writePeriodSummary(ctx context.Context, model apple.Model, no
 			summary.Status = "declined"
 		case errors.Is(err, apple.ErrBusy), errors.Is(err, apple.ErrNotReady), errors.Is(err, apple.ErrNotEnabled),
 			errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
-			return err // to try again
+			return err // retry
 		default:
 			logrus.Errorf("summary of %s: %v", key, err)
 			summary.Status = "failed"
@@ -135,8 +129,6 @@ func (srv *server) writePeriodSummary(ctx context.Context, model apple.Model, no
 	return err
 }
 
-// periodCapture is a capture of a period, with the text read in it and
-// what the model saw in its image.
 type periodCapture struct {
 	Fullpath string `db:"fullpath"`
 	App      string `db:"app"`
@@ -144,23 +136,22 @@ type periodCapture struct {
 	Location string `db:"location"`
 	Text     string `db:"text"`
 	Hint     string `db:"hint"`
-	// Pending is its text read and its summary not written yet.
+	// Pending: OCR done but no capture summary yet.
 	Pending bool `db:"pending"`
 }
 
-// periodShown is what the captures of a period show, but of the apps
-// excluded, whose windows are greyed out: the text left is of what is behind
-// them. Its windows are the longest in front first; its text each line once,
-// taken evenly from across the period until there is as much as the model
-// takes, in the order it was read.
+// periodShown builds the model input for a period, skipping excluded apps.
+// Windows are sorted by time in front. OCR lines are de-duplicated and taken
+// round-robin across captures so the whole period is represented within the
+// budget.
 func periodShown(caps []periodCapture, excluded []string) apple.Period {
 	type window struct{ app, title, location string }
 	counts := map[window]int{}
 	var order []window
 	var hints []string
-	seen := map[string]bool{}  // lines and hints taken already
-	paths := map[string]bool{} // captures read already: unchanged screens share a file
-	var fresh [][]string       // each capture's lines not seen before it
+	seen := map[string]bool{}  // lines and hints
+	paths := map[string]bool{} // unchanged screens share a file
+	var fresh [][]string       // new lines per capture
 	for _, c := range caps {
 		if slices.Contains(excluded, c.App) {
 			continue
@@ -196,7 +187,7 @@ func periodShown(caps []periodCapture, excluded []string) apple.Period {
 		in.Windows = append(in.Windows, apple.PeriodWindow{App: w.app, Title: w.title, Location: w.location, Captures: counts[w]})
 	}
 
-	// Every other hint dropped until they fit, so that they are of the whole
+	// Drop every other hint until they fit, to keep coverage of the whole
 	// period.
 	chars := func(hs []string) (n int) {
 		for _, h := range hs {
@@ -216,9 +207,8 @@ func periodShown(caps []periodCapture, excluded []string) apple.Period {
 	}
 	budget := periodTextChars - chars(in.Hints)
 
-	// A line from each capture in turn, so that the end of the period is told
-	// of as well as its start.
-	take := make([]int, len(fresh)) // how many of each capture's lines are taken
+	// Round-robin one line per capture so the end of the period isn't starved.
+	take := make([]int, len(fresh)) // lines taken per capture
 	for more := true; more && budget > 0; {
 		more = false
 		for i, lines := range fresh {
@@ -230,7 +220,7 @@ func periodShown(caps []periodCapture, excluded []string) apple.Period {
 				budget -= n
 				take[i]++
 			} else {
-				fresh[i] = lines[:take[i]] // none longer from it
+				fresh[i] = lines[:take[i]] // doesn't fit, stop taking from this one
 			}
 		}
 	}
@@ -245,8 +235,7 @@ func periodShown(caps []periodCapture, excluded []string) apple.Period {
 	return in
 }
 
-// worthReading is whether a line of a screen's text says anything: at least
-// three letters, not a lone number or a menu's letter.
+// worthReading filters out OCR noise: lines need at least three letters.
 func worthReading(line string) bool {
 	letters := 0
 	for _, r := range line {
@@ -259,8 +248,7 @@ func worthReading(line string) bool {
 	return false
 }
 
-// LoadPeriodSummaries returns the summaries of the periods of the day
-// starting at bod, the earliest first.
+// LoadPeriodSummaries returns the day's period summaries, oldest first.
 func (srv *server) LoadPeriodSummaries(ctx context.Context, bod time.Time) ([]periodSummary, error) {
 	periods := []periodSummary{}
 	err := srv.db.SelectContext(ctx, &periods, `SELECT start, end, captures,

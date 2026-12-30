@@ -12,8 +12,8 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// cleanDomain is the bare domain of what the user typed: a domain, or an
-// address, whatever its scheme, port, path or "www.": "" if it is neither.
+// cleanDomain turns a domain or URL into a bare domain (no scheme, port,
+// path or www). "" if it isn't one.
 func cleanDomain(input string) string {
 	d := strings.ToLower(strings.TrimSpace(input))
 	if !strings.Contains(d, "://") {
@@ -30,8 +30,8 @@ func cleanDomain(input string) string {
 	return host
 }
 
-// excludedDomain returns the domain among domains that address is on, or on a
-// subdomain of: anz.co.nz holds digital.anz.co.nz. "" if none.
+// excludedDomain returns the entry in domains that address is on (subdomains
+// count), or "".
 func excludedDomain(address string, domains []string) string {
 	u, err := url.Parse(address)
 	if err != nil || u.Hostname() == "" {
@@ -46,10 +46,9 @@ func excludedDomain(address string, domains []string) string {
 	return ""
 }
 
-// excludedPage returns the excluded domain the page in w, the window in
-// front, is on; else "". It asks the browser, if the user turned it on, and
-// Accessibility, if allowed: either may know the address when the other does
-// not. Only the tab in front is known: another window of the browser is not.
+// excludedPage returns the excluded domain the front window is on, or "".
+// Tries the browser (if enabled) then Accessibility, since either may know
+// the URL. Only covers the front tab.
 func (srv *server) excludedPage(w *ScreenWindow) string {
 	domains := srv.settings.Get().AllExcludedDomains()
 	if len(domains) == 0 {
@@ -70,9 +69,8 @@ func (srv *server) excludedPage(w *ScreenWindow) string {
 	return ""
 }
 
-// browserNames are the apps whose windows are asked, with Accessibility, for
-// the page each shows: browsers by the name macOS gives them, and those of
-// the browsers Relapse knows installed.
+// browserNames are apps whose windows we check via Accessibility: known
+// browser names plus whatever supported browsers are installed.
 var browserNames = []string{
 	"Safari", "Safari Technology Preview", "Google Chrome", "Google Chrome Beta",
 	"Google Chrome Dev", "Google Chrome Canary", "Chromium", "Firefox",
@@ -96,10 +94,9 @@ func (srv *server) isBrowser(app string) bool {
 	return false
 }
 
-// excludedWindows returns the windows of wins, those on the screen front
-// first, that show a page of an excluded site, with the site: the window in
-// front as excludedPage tells, and the browsers' windows behind it as
-// Accessibility does, matched by where they are.
+// excludedWindows maps windows showing excluded sites to that site. The front
+// window uses excludedPage; background browser windows use Accessibility,
+// matched by bounds.
 func (srv *server) excludedWindows(wins []*ScreenWindow) map[*ScreenWindow]string {
 	out := map[*ScreenWindow]string{}
 	if len(wins) == 0 {
@@ -138,24 +135,19 @@ func (srv *server) excludedWindows(wins []*ScreenWindow) map[*ScreenWindow]strin
 	return out
 }
 
-// sameBounds reports whether a window on the screen is the one Accessibility
-// tells of: within a few points, as the two round apart.
+// sameBounds allows a few points of slack for rounding.
 func sameBounds(b ScreenWindowBounds, w apple.AppWindow) bool {
 	near := func(a, b int) bool { return a-b <= 4 && b-a <= 4 }
 	return near(b.X, w.X) && near(b.Y, w.Y) && near(b.Width, w.Width) && near(b.Height, w.Height)
 }
 
-// filterNote is what greying out cannot promise, shown under the apps and
-// the websites.
 const filterNote = "We do our best to filter based on the window's position as the capture is taken, " +
 	"and the web address of each browser window's active tab. A window that moves as a capture is taken, " +
 	"notifications and previews, tabs that are not active, and private windows may still be captured."
 
-// domainsUI is the Settings section for the sites whose pages are greyed out
-// of captures: the user's own, then the default banks by region.
+// domainsUI lists the user's domains, then the default banks by region.
 func (st *settingsUI) domainsUI() {
-	// changed is bumped as the lists do, for the rows to follow them: a slice
-	// is no value for a signal.
+	// Bumped on change, since slices don't work as signal values.
 	changed := ui.NewSignal(0)
 	input := ui.NewSignal("")
 	update := func(change func(*Settings)) {
@@ -170,7 +162,7 @@ func (st *settingsUI) domainsUI() {
 		input.Set("")
 		update(func(s *Settings) {
 			if slices.Contains(defaultBankDomains(), d) {
-				// A default bank removed before: back on the list.
+				// Re-adding a removed default bank.
 				s.RemovedDefaultDomains = slices.DeleteFunc(s.RemovedDefaultDomains, func(x string) bool { return x == d })
 			} else if !slices.Contains(s.ExcludedDomains, d) {
 				s.ExcludedDomains = append(s.ExcludedDomains, d)

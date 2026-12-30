@@ -18,21 +18,21 @@ func TestWritePeriodSummaries(t *testing.T) {
 	srv := &server{db: db, settings: newSettings(Settings{Excluded: []string{"1Password"}, ReadText: true, Summaries: true})}
 	ctx := context.Background()
 	for _, c := range []struct{ dt, path, app, title, text string }{
-		// 10:00 to 10:15: mostly Zed, a look at Mail, and 1Password.
+		// 10:00-10:15: mostly Zed, some Mail, and 1Password.
 		{"2026-12-27T10:00:00+13:00", "a.webp", "Zed", "tax.go — invoice-api", "func tax()\nFile Edit View\n12"},
 		{"2026-12-27T10:00:30+13:00", "a.webp", "Zed", "tax.go — invoice-api", "func tax()\nFile Edit View\n12"},
 		{"2026-12-27T10:05:00+13:00", "b.webp", "1Password", "Vault", "secret password"},
 		{"2026-12-27T10:14:30+13:00", "c.webp", "Mail", "Invoice from Acme", "Dear Bob\nFile Edit View"},
-		// 10:15 to 10:30: Mail alone.
+		// 10:15-10:30: just Mail.
 		{"2026-12-27T10:15:00+13:00", "d.webp", "Mail", "Offsite", "See you there"},
-		// 10:30, not over yet.
+		// 10:30: not finished yet.
 		{"2026-12-27T10:30:00+13:00", "e.webp", "Zed", "", ""},
 	} {
 		db.MustExec(`INSERT INTO capture (row_num, dt, bod, fullpath, app_name, window_title) VALUES (0, ?, '2026-12-27T00:00:00+13:00', ?, ?, ?)`,
 			c.dt, c.path, c.app, c.title)
 		db.MustExec(`INSERT OR IGNORE INTO capture_text (fullpath, text) VALUES (?, ?)`, c.path, c.text)
 	}
-	// Every capture's summary written but 10:15's.
+	// All capture summaries done except 10:15's.
 	for _, c := range []struct{ path, hint string }{
 		{"a.webp", "Code editor with Go"}, {"b.webp", ""}, {"c.webp", "An email from Acme"}, {"e.webp", ""},
 	} {
@@ -41,11 +41,11 @@ func TestWritePeriodSummaries(t *testing.T) {
 	now, _ := time.Parse(time.RFC3339, "2026-12-27T10:31:00+13:00")
 
 	model := &fakeModel{}
-	// 10:15 waits for its capture's summary; 10:00 is not looked at before it.
+	// 10:15 waits for its capture summary, and blocks 10:00.
 	if err := srv.writePeriodSummary(ctx, model, now); !errors.Is(err, errNoSummaryToWrite) || len(model.periods) != 0 {
 		t.Fatalf("with 10:15's capture not summarised: %v, asked of %d", err, len(model.periods))
 	}
-	// Then goes without.
+	// Then goes ahead without it.
 	now = now.Add(periodWait)
 	for range 5 {
 		if err := srv.writePeriodSummary(ctx, model, now); errors.Is(err, errNoSummaryToWrite) {
@@ -54,7 +54,7 @@ func TestWritePeriodSummaries(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The newest over first; none of the period not over.
+	// Newest finished period first; unfinished ones skipped.
 	if len(model.periods) != 2 {
 		t.Fatalf("asked of %d periods, want 2: %+v", len(model.periods), model.periods)
 	}
@@ -65,7 +65,7 @@ func TestWritePeriodSummaries(t *testing.T) {
 	if len(p.Windows) != 2 || p.Windows[0].App != "Zed" || p.Windows[0].Captures != 2 || p.Windows[1].Title != "Invoice from Acme" {
 		t.Errorf("10:00 windows %+v, want Zed for 2 captures, then Mail", p.Windows)
 	}
-	// Each line once, none of 1Password, none without words.
+	// Lines de-duplicated, no 1Password, no wordless lines.
 	if p.Text != "func tax()\nFile Edit View\nDear Bob\n" {
 		t.Errorf("10:00 text %q", p.Text)
 	}
@@ -84,7 +84,7 @@ func TestWritePeriodSummaries(t *testing.T) {
 }
 
 func TestPeriodShownText(t *testing.T) {
-	// Far more text than the model takes: some of the last capture's too.
+	// Way more text than fits: the last capture still gets some.
 	long := strings.Repeat("words of a very long line\n", 1000)
 	in := periodShown([]periodCapture{
 		{Fullpath: "a", App: "Zed", Text: long},
@@ -99,7 +99,7 @@ func TestPeriodShownText(t *testing.T) {
 }
 
 func TestPeriodShownHints(t *testing.T) {
-	// More seen than fits: taken from across the period, not its start alone.
+	// Too many hints: taken across the period, not just the start.
 	var caps []periodCapture
 	for i := range 40 {
 		caps = append(caps, periodCapture{Fullpath: string(rune('a' + i)), App: "Figma",

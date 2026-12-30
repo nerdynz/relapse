@@ -1,8 +1,6 @@
-// Package apple is what Relapse uses of Apple's frameworks that Go cannot
-// call itself: Accessibility, for what the focused window shows, input and
-// power state, for whether anyone is at the computer, and Apple
-// Intelligence's on-device model, for summaries of captures. Both are Swift
-// (swift/), with no cgo.
+// Package apple wraps the macOS APIs Go can't call directly: Accessibility,
+// idle/lock state, login items and the on-device Apple Intelligence model.
+// Implemented in Swift (swift/), no cgo.
 package apple
 
 import (
@@ -11,39 +9,55 @@ import (
 	"github.com/egoist/mygo/native"
 )
 
-// Focus tells what the window in front shows.
+// Focus reads the frontmost window.
 //
 //mygo:native
 type Focus interface {
-	// Trusted reports whether macOS lets Relapse read other apps' windows
-	// (System Settings, Privacy & Security, Accessibility). With ask, macOS
-	// asks the user to allow it, once.
+	// Trusted reports whether Relapse has Accessibility permission. If ask is
+	// true, macOS prompts the user (once).
 	Trusted(ask bool) bool
-	// Front returns the frontmost app and what its focused window shows.
+	// Front returns the frontmost app and its focused window.
 	Front() (Front, error)
-	// Windows returns the windows of the running app named app, in front or
-	// not, with where they are and the web page or file each shows: none
-	// without Accessibility.
+	// Windows returns every window of the named app. Empty without
+	// Accessibility.
 	Windows(app string) ([]AppWindow, error)
 }
 
-// Presence tells whether someone is at the computer.
+// Presence reports whether someone is at the computer.
 //
 //mygo:native
 type Presence interface {
-	// IdleSeconds is the time since the last keyboard, mouse or trackpad
-	// input.
+	// IdleSeconds is the time since the last keyboard/mouse/trackpad input.
 	IdleSeconds() float64
-	// DisplayKeptAwake reports whether an app is keeping the display from
-	// sleeping, as video players and calls do while no one touches anything.
+	// DisplayKeptAwake is true when an app (video, calls) is holding the
+	// display awake.
 	DisplayKeptAwake() bool
-	// Locked reports whether the screen is locked, or another user's session
-	// is in front.
+	// Locked is true when the screen is locked or another user is switched in.
 	Locked() bool
 }
 
-// AppWindow is a window of an app, where it is on the desktop, in points from
-// the top left of the main display.
+// LoginItem controls open-at-login (SMAppService.mainApp). macOS owns the
+// state and the user can change it in System Settings, so always ask Status.
+//
+//mygo:native
+type LoginItem interface {
+	Status() LoginStatus
+	// SetEnabled may leave Status as LoginNeedsApproval.
+	SetEnabled(on bool) error
+	// OpenSettings opens System Settings > Login Items.
+	OpenSettings()
+}
+
+type LoginStatus string
+
+const (
+	LoginOff           LoginStatus = "off"
+	LoginOn            LoginStatus = "on"
+	LoginNeedsApproval LoginStatus = "needs approval"
+)
+
+// AppWindow is a window and its frame, in points from the top left of the
+// main display.
 type AppWindow struct {
 	Title    string
 	Location string
@@ -55,43 +69,34 @@ type AppWindow struct {
 
 // Front is the frontmost app's focused window.
 type Front struct {
-	// App is the app's name, as the Dock shows it.
-	App string
-	// Title is the window's title, "" when it has none.
+	App   string
 	Title string
-	// Location is the web page's URL, or the file's, that the window shows,
-	// "" when it tells neither.
+	// Location is the URL or file path the window shows, if any.
 	Location string
 }
 
-// Model summarises captures with Apple Intelligence's on-device model.
+// Model summarises captures with the on-device Apple Intelligence model.
 //
 //mygo:native
 type Model interface {
-	// Ready returns nil once the model can be used, else ErrNotEnabled,
-	// ErrNotReady or errors.ErrUnsupported.
+	// Ready returns nil, ErrNotEnabled, ErrNotReady or errors.ErrUnsupported.
 	Ready() error
-	// Summarize says what a capture shows being worked on, with the fields a
-	// timesheet takes.
+	// Summarize summarises a single capture.
 	Summarize(ctx context.Context, in Shown) (Summary, error)
-	// SummarizePeriod says what a stretch of captures, minutes of them,
-	// shows being worked on, as one timesheet entry.
+	// SummarizePeriod summarises a 15 minute period as one entry.
 	SummarizePeriod(ctx context.Context, in Period) (Summary, error)
 }
 
-// Period is what the captures of a stretch of time show: the windows in
-// front, the longest first, what was seen in them and the text read on the
-// screen.
+// Period is the input for a period summary.
 type Period struct {
+	// Windows is sorted longest first.
 	Windows []PeriodWindow
-	// Hints is what was seen in its captures' images, each once.
+	// Hints are the de-duplicated image descriptions from its captures.
 	Hints []string
-	// Text is the lines read in its captures, each once, cut to what the
-	// model can take.
+	// Text is the de-duplicated OCR text, trimmed to fit the model.
 	Text string
 }
 
-// PeriodWindow is a window that was in front, and for how many captures.
 type PeriodWindow struct {
 	App      string
 	Title    string
@@ -99,32 +104,27 @@ type PeriodWindow struct {
 	Captures int
 }
 
-// Shown is what a capture shows: the app in front, its window, the text
-// read on the screen and the capture's image file.
+// Shown is the input for a capture summary.
 type Shown struct {
 	App      string
 	Title    string
 	Location string
 	Text     string
-	// Image is the path of the capture's image, which the model looks at
-	// where it can see images (macOS 27); "" for none.
+	// Image is the capture's image path, used on macOS 27+. "" for none.
 	Image string
 }
 
-// Summary is what a capture shows being worked on. A field the capture does
-// not show is "".
+// Summary is a timesheet-style entry. Unknown fields are "".
 type Summary struct {
 	Client      string
 	Project     string
 	Reference   string
 	Activity    Activity
 	Description string
-	// Hint is what the model saw in the capture's image: "" where it was
-	// not given one, or cannot see images.
+	// Hint is the model's description of the image, if it was given one.
 	Hint string
 }
 
-// Activity is the kind of work.
 type Activity string
 
 const (
@@ -142,14 +142,12 @@ const (
 )
 
 var (
-	// ErrNotEnabled is Apple Intelligence being off in System Settings.
+	// ErrNotEnabled: Apple Intelligence is off.
 	ErrNotEnabled = native.NewError("not_enabled")
-	// ErrNotReady is the model still downloading.
+	// ErrNotReady: the model is still downloading.
 	ErrNotReady = native.NewError("not_ready")
-	// ErrBusy is macOS limiting how often an app in the background uses the
-	// model: try again later.
+	// ErrBusy: macOS is rate limiting background use. Retry later.
 	ErrBusy = native.NewError("busy")
-	// ErrDeclined is the model declining the capture, for its content: it
-	// would decline it again.
+	// ErrDeclined: the model refused the content. Don't retry.
 	ErrDeclined = native.NewError("declined")
 )

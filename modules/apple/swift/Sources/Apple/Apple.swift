@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import Foundation
 import IOKit.pwr_mgt
+import ServiceManagement
 #if canImport(FoundationModels)
 import FoundationModels
 #endif
@@ -21,7 +22,7 @@ final class AXFocus: Focus {
         let name = app.localizedName ?? ""
         guard AXIsProcessTrusted() else { return Front(app: name, title: "", location: "") }
         let ax = AXUIElementCreateApplication(app.processIdentifier)
-        // An app that has hung must not hold up the capture.
+        // Don't let a hung app stall the capture.
         AXUIElementSetMessagingTimeout(ax, 0.25)
         guard let window: AXUIElement = attribute(ax, "AXFocusedWindow") else {
             return Front(app: name, title: "", location: "")
@@ -57,7 +58,7 @@ final class AXFocus: Focus {
         return out
     }
 
-    /// An AXValue attribute, as a position or size is.
+    /// Reads an AXValue attribute (position, size).
     private func axValue(_ e: AXUIElement, _ name: String) -> AXValue? {
         var value: AnyObject?
         guard AXUIElementCopyAttributeValue(e, name as CFString, &value) == .success, let v = value,
@@ -65,9 +66,8 @@ final class AXFocus: Focus {
         return (v as! AXValue)
     }
 
-    /// The URL of the web page the window shows: a browser keeps it on its
-    /// web area, a few levels down. The search is cut short, as an app with
-    /// no web page, such as Finder, has hundreds of elements.
+    /// URL of the page in a browser window, from its web area a few levels down.
+    /// Depth limited because apps like Finder have hundreds of elements.
     private func webAreaURL(in window: AXUIElement) -> String? {
         var queue: [(AXUIElement, Int)] = [(window, 0)]
         var seen = 0
@@ -94,8 +94,7 @@ final class AXFocus: Focus {
         return value as? T
     }
 
-    /// A file as its path; a web page without its query and fragment, which
-    /// may hold tokens and searches.
+    /// File path, or URL without query and fragment.
     private func tidy(_ location: String) -> String {
         guard let url = URL(string: location), let scheme = url.scheme else { return location }
         if scheme == "file" { return url.path }
@@ -114,7 +113,7 @@ func makePresence() throws -> any Presence { SystemPresence() }
 
 final class SystemPresence: Presence {
     func idleSeconds() -> Double {
-        // kCGAnyInputEventType: every kind of input.
+        // kCGAnyInputEventType
         CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!)
     }
 
@@ -132,6 +131,34 @@ final class SystemPresence: Presence {
         guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
         if session["CGSSessionScreenIsLocked"] as? Bool == true { return true }
         return session[kCGSessionOnConsoleKey as String] as? Bool == false
+    }
+}
+
+// MARK: LoginItem
+
+func makeLoginItem() throws -> any LoginItem { MainAppLoginItem() }
+
+final class MainAppLoginItem: LoginItem {
+    func status() -> LoginStatus {
+        switch SMAppService.mainApp.status {
+        case .enabled: return .loginOn
+        case .requiresApproval: return .loginNeedsApproval
+        default: return .loginOff
+        }
+    }
+
+    func setEnabled(on: Bool) throws {
+        let app = SMAppService.mainApp
+        if on {
+            // Registering again when already registered or pending fails.
+            if app.status == .notRegistered || app.status == .notFound { try app.register() }
+        } else if app.status != .notRegistered {
+            try app.unregister()
+        }
+    }
+
+    func openSettings() {
+        SMAppService.openSystemSettingsLoginItems()
     }
 }
 
@@ -183,7 +210,7 @@ final class SummaryModel: Model {
     }
 
     func summarize(in shown: Shown) async throws -> Summary {
-        // One call either way: with the screenshot where the model can see it.
+        // Include the screenshot on macOS 27+.
         var e: (description: String, activity: String, project: String, client: String)
         var hint = ""
         if #available(macOS 27, *), let image = imageURL(shown) {
@@ -197,7 +224,7 @@ final class SummaryModel: Model {
             let g: GeneratedSummary = try await generate(instructions: Self.instructions) { prompt(shown) }
             e = (g.description, g.activity, g.project, g.client)
         }
-        // Names only as the title or address has them.
+        // Only keep names that actually appear in the title or URL.
         let given = shown.title + "\n" + shown.location
         func named(_ s: String) -> String {
             let s = s.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -214,7 +241,7 @@ final class SummaryModel: Model {
                        activity: Activity(rawValue: e.activity) ?? .other, description: description, hint: hint)
     }
 
-    /// The capture's image, if there is one and the model can see images.
+    /// Image URL if there is one and the model supports images.
     @available(macOS 27, *)
     private func imageURL(_ s: Shown) -> URL? {
         guard !s.image.isEmpty, model.capabilities.contains(.vision),
@@ -231,14 +258,14 @@ final class SummaryModel: Model {
 
     func summarizePeriod(in period: Period) async throws -> Summary {
         let e: GeneratedPeriod = try await generate(instructions: Self.periodInstructions) { prompt(period) }
-        // Names only as the windows or the screen have them.
+        // Only keep names that actually appear in the input.
         let given = period.windows.map { $0.title + "\n" + $0.location }.joined(separator: "\n") + "\n" +
             period.hints.joined(separator: "\n") + "\n" + period.text
         func named(_ s: String) -> String {
             let s = s.trimmingCharacters(in: .whitespacesAndNewlines)
             return s.count <= 60 && given.range(of: s, options: .caseInsensitive) != nil ? s : ""
         }
-        // The longest window's ticket and repository, before the screen's.
+        // Prefer the longest window's ticket and repo over the OCR text.
         let shown = period.windows.map { Shown(app: $0.app, title: $0.title, location: $0.location, text: "", image: "") }
         var ref = shown.lazy.map(reference).first { !$0.isEmpty } ?? ""
         if ref.isEmpty { ref = reference(Shown(app: "", title: "", location: "", text: period.text, image: "")) }
@@ -252,7 +279,7 @@ final class SummaryModel: Model {
                        activity: Activity(rawValue: e.activity) ?? .other, description: description, hint: "")
     }
 
-    /// Asks the model for a T, its errors as the module's.
+    /// Runs a generation, mapping errors to the module's.
     private func generate<T: Generable>(instructions: String,
                                         @PromptBuilder _ content: () throws -> Prompt) async throws -> T {
         try ready()
@@ -270,7 +297,7 @@ final class SummaryModel: Model {
                 LanguageModelSession.GenerationError.exceededContextWindowSize {
             throw AppleError.declined
         } catch {
-            // macOS 27's errors, which prompts with images may throw.
+            // macOS 27 errors, thrown by prompts with images.
             if #available(macOS 27, *), let e = error as? LanguageModelError {
                 switch e {
                 case .rateLimited: throw AppleError.busy
@@ -284,8 +311,7 @@ final class SummaryModel: Model {
         }
     }
 
-    /// The ticket or pull request shown: a number as trackers write them,
-    /// found by its shape, the window title first.
+    /// Ticket or PR number, matched by shape. Window title first.
     func reference(_ s: Shown) -> String {
         if let m = s.location.firstMatch(of: #/\/(?:pull|issues|merge_requests)\/(\d+)/#) { return "#" + m.1 }
         for source in [s.title, s.location, s.text] {
@@ -297,7 +323,7 @@ final class SummaryModel: Model {
         return ""
     }
 
-    /// The repository of a page of GitHub, GitLab or Bitbucket.
+    /// Repository from a GitHub, GitLab or Bitbucket URL.
     func repository(_ location: String) -> String? {
         guard let url = URL(string: location), let host = url.host(),
               ["github.com", "gitlab.com", "bitbucket.org"].contains(host) else { return nil }
@@ -305,8 +331,8 @@ final class SummaryModel: Model {
         return parts.count >= 2 ? parts[1] : nil
     }
 
-    /// The app, title and address; a little of the screen's text only when
-    /// there is neither, for the summary to say something.
+    /// App, title and URL. Falls back to some OCR text if there's no title or
+    /// URL.
     private func prompt(_ s: Shown) -> String {
         var p = "App: \(s.app)\n"
         if !s.title.isEmpty { p += "Window title: \(s.title)\n" }
@@ -315,7 +341,7 @@ final class SummaryModel: Model {
         return p
     }
 
-    /// The windows, with their minutes, then the screen's text.
+    /// Windows with minutes, then the OCR text.
     private func prompt(_ p: Period) -> String {
         var out = "Windows in front:\n"
         for w in p.windows {
@@ -330,7 +356,7 @@ final class SummaryModel: Model {
     }
 }
 
-/// A summary of a capture with its screenshot, and what the model saw in it.
+/// Capture summary with an image hint.
 @available(macOS 26, *)
 @Generable
 struct GeneratedSeenSummary {

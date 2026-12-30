@@ -8,8 +8,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// textLayout is the text of a capture in reading order, for selecting it
-// word by word. Its places are in the capture's pixels.
+// textLayout orders a capture's OCR text for word-by-word selection.
+// Coordinates are image pixels.
 type textLayout struct {
 	lines []layoutLine
 	words []layoutWord
@@ -17,11 +17,11 @@ type textLayout struct {
 
 type layoutLine struct {
 	box ui.Rect
-	// first and last are the line's words.
+	// Word range.
 	first, last int
-	// row counts the rows of the screen: lines side by side share one.
+	// Lines side by side share a row.
 	row int
-	// left and right are the sides of the block of text the line is in.
+	// Edges of the text block the line belongs to.
 	left, right float32
 }
 
@@ -31,7 +31,6 @@ type layoutWord struct {
 	line int
 }
 
-// newTextLayout lays lines out over a capture of w×h.
 func newTextLayout(lines []textLine, w, h float32) *textLayout {
 	type line struct {
 		layoutLine
@@ -52,7 +51,7 @@ func newTextLayout(lines []textLine, w, h float32) *textLayout {
 		ls = append(ls, nl)
 	}
 
-	// Rows from the top, each from the left.
+	// Top to bottom, then left to right.
 	middle := func(l line) float32 { return l.box.Y + l.box.H/2 }
 	slices.SortStableFunc(ls, func(a, b line) int { return cmp.Compare(middle(a), middle(b)) })
 	start := 0
@@ -69,7 +68,7 @@ func newTextLayout(lines []textLine, w, h float32) *textLayout {
 		return cmp.Or(cmp.Compare(a.row, b.row), cmp.Compare(a.box.X, b.box.X))
 	})
 
-	// Lines close to each other, of about the same size, are one block.
+	// Group nearby lines of similar height into blocks.
 	block := make([]int, len(ls))
 	for i := range block {
 		block[i] = i
@@ -119,7 +118,7 @@ func union(a, b ui.Rect) ui.Rect {
 	return ui.Rect{X: x, Y: y, W: max(a.X+a.W, b.X+b.W) - x, H: max(a.Y+a.H, b.Y+b.H) - y}
 }
 
-// lineAt returns the line at p, or -1. The gaps between its words are in it.
+// lineAt returns the line at p (including gaps between words), or -1.
 func (t *textLayout) lineAt(p ui.Point) int {
 	for i, l := range t.lines {
 		if p.X >= l.box.X && p.X <= l.box.X+l.box.W && p.Y >= l.box.Y && p.Y <= l.box.Y+l.box.H {
@@ -129,8 +128,7 @@ func (t *textLayout) lineAt(p ui.Point) int {
 	return -1
 }
 
-// wordAt returns the word at p, or the nearest in the line there, or -1 off
-// the text.
+// wordAt returns the word at p, the nearest word on that line, or -1.
 func (t *textLayout) wordAt(p ui.Point) int {
 	if i := t.lineAt(p); i >= 0 {
 		return t.wordInLine(i, p.X)
@@ -138,8 +136,8 @@ func (t *textLayout) wordAt(p ui.Point) int {
 	return -1
 }
 
-// nearest returns the word nearest p, -1 only where there is no text. A
-// line level with p is nearer than one above or below.
+// nearest returns the closest word, preferring lines level with p. -1 only
+// if there's no text.
 func (t *textLayout) nearest(p ui.Point) int {
 	best, least := -1, float32(0)
 	for i, l := range t.lines {
@@ -165,15 +163,13 @@ func (t *textLayout) wordInLine(line int, x float32) int {
 	return best
 }
 
-// outside is how far v is from the span of size from start, 0 inside it.
+// outside is the distance from v to [start, start+size], 0 if inside.
 func outside(v, start, size float32) float32 { return max(start-v, v-start-size, 0) }
 
-// textRun is the words selected in a line.
 type textRun struct{ line, first, last int }
 
-// selected returns what a selection from word a to word b takes: the text
-// between them in reading order, but only in the columns they are in, so
-// that it leaves out a sidebar or a window beside them.
+// selected returns the runs between words a and b in reading order, limited
+// to their columns so sidebars and neighbouring windows aren't included.
 func (t *textLayout) selected(a, b int) []textRun {
 	if a < 0 || b < 0 {
 		return nil
@@ -193,7 +189,7 @@ func (t *textLayout) selected(a, b int) []textRun {
 	return runs
 }
 
-// text is the text of runs, with a line for each row.
+// text joins runs, one line per row.
 func (t *textLayout) text(runs []textRun) string {
 	var sb strings.Builder
 	for i, r := range runs {
@@ -214,7 +210,6 @@ func (t *textLayout) text(runs []textRun) string {
 	return sb.String()
 }
 
-// box is where a run is.
 func (t *textLayout) box(r textRun) ui.Rect {
 	return union(t.words[r.first].box, t.words[r.last].box)
 }

@@ -11,11 +11,11 @@ func TestGlanceEntries(t *testing.T) {
 			captureSummary: captureSummary{Project: project, Description: desc, Status: status}}
 	}
 	got := glanceEntries([]periodSummary{
-		// Back to back on one project, the same said of both: kept apart.
+		// Back to back, same project and description: still separate.
 		p("09:00", "09:15", "relapse", "Image hints", ""),
 		p("09:15", "09:30", "relapse", "Image hints", ""),
 		p("09:30", "09:45", "cliq", "Time entries", ""),
-		// No summary: left out.
+		// No summary: skipped.
 		p("09:45", "10:00", "", "", "declined"),
 	})
 	if len(got) != 3 {
@@ -26,7 +26,7 @@ func TestGlanceEntries(t *testing.T) {
 			t.Errorf("entry %d: %s–%s, want the period from %s", i, e.Start.Format("3:04"), e.End.Format("3:04"), w)
 		}
 	}
-	// The time captured, not the period's: 10 minutes of 15.
+	// Captured time, not period length: 10 of 15 minutes.
 	if d := got[0].Captured; formatDuration(d) != "10m" || formatDuration(d*9) != "1h 30m" {
 		t.Errorf("durations %s, %s; want 10m, 1h 30m", formatDuration(d), formatDuration(d*9))
 	}
@@ -41,11 +41,11 @@ func TestBestCapture(t *testing.T) {
 		{RowNum: 4, App: "Zed", Title: "periods.go — relapse", TextLen: 800},
 		{RowNum: 5, App: "1Password", Title: "relapse", TextLen: 5000},
 	}
-	// The project's window, over the one in front longer; the most text of it.
+	// Window naming the project beats the longest window; most text wins ties.
 	if i := bestCapture(caps, glanceEntry{Project: "relapse"}, []string{"1Password"}); i != 4 {
 		t.Errorf("for relapse: %d, want 4", i)
 	}
-	// Naming nothing: the window in front longest.
+	// No name match: longest window wins.
 	if i := bestCapture(caps, glanceEntry{Project: "cliq"}, []string{"1Password"}); i != 0 {
 		t.Errorf("for cliq: %d, want 0", i)
 	}

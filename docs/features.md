@@ -1,11 +1,11 @@
 # Relapse features
 
-Relapse quietly takes screenshots while you work, so you can scroll back and
-see exactly what you were doing. For Mac.
+Relapse takes a screenshot every 30 seconds while you work, so you can scroll
+back through your day. Mac only.
 
-This file lists every feature, each with a short line for the website and the
-details behind it. Features marked **New** are not on
-[nerdy.co.nz/relapse](https://nerdy.co.nz/relapse) yet.
+Each feature has a one-line blurb for the website and the details under it.
+**New** means it isn't on [nerdy.co.nz/relapse](https://nerdy.co.nz/relapse)
+yet.
 
 ---
 
@@ -13,110 +13,117 @@ details behind it. Features marked **New** are not on
 
 ### Scroll between the minutes
 
-Drag along the timeline to go back to any moment in your day.
+Drag along the timeline to go back to any point in your day.
 
-- A screenshot every 30 seconds, laid out on a timeline across the top of the window.
-- Drag or scroll along it, or step with the arrow keys: ← and → move 30 seconds, ⇧← and ⇧→ five minutes.
-- **Live** follows each new screenshot as it's taken, like a video player's live button.
+- One screenshot every 30 seconds, shown on a timeline across the top of the window.
+- Drag or scroll the timeline, or use the arrow keys: ← → for 30 seconds, ⇧← ⇧→ for 5 minutes.
+- **Live** jumps to each new screenshot as it's taken.
 
 ### Easily swap between days
 
 Pick a date and see what you were working on.
 
-- A date picker in the title bar, or ↑ and ↓ to go back and forward a day.
+- Date picker in the title bar, or ↑ ↓ for the previous/next day.
 
 ### Keep track of your hours worked
 
-See your total for the day at a glance. Handy at timesheet time.
+Your total for the day, right in the title bar.
 
-- The title bar shows the hours captured on the day you're looking at.
+- Shows the time captured on the day you're viewing.
 
 ### See what you were doing at a glance
 
-Apple Intelligence gives each moment a short summary, along with the app you were in and the time.
+Apple Intelligence writes a short summary of each screenshot.
 
-- Written on your Mac by Apple Intelligence's on-device model. Nothing is sent anywhere.
-- Picks out the project, client and ticket or pull request number where the window shows them.
-- Turn summaries on or off in Settings.
+- Runs on your Mac using Apple's on-device model. Nothing is sent anywhere.
+- Picks out the project, client and ticket/PR number when the window shows them.
+- On/off in Settings.
 
 ### Copy text straight off a screenshot
 
-Every screenshot is searchable text. Select it and copy it, just like a document.
+Select and copy text from any screenshot.
 
-- Relapse reads the text on your screen with Apple's Vision, at full resolution, display by display.
-- Drag across a screenshot to select text, double-click a word, triple-click a line, then ⌘C.
-- Zoom in and out, pinch, or double-click to zoom on small text.
+- Text is read with Apple's Vision at full resolution, one display at a time.
+- Drag to select, double-click for a word, triple-click for a line, then ⌘C.
+- Zoom with the buttons, pinch, scroll, or double-click.
 
 ### Support for multiple screens
 
-Every display is captured and shown side by side.
+All displays are captured and shown side by side.
 
 ### Keeps private things private
 
-Password managers, banking sites and any app you choose are covered before a screenshot is saved.
+Password managers, banking sites and any app you pick are blanked out before the screenshot is saved.
 
-- Excluded apps and websites are covered in a solid colour before the screenshot is saved, and their text is never read.
-- Password managers and macOS's own password prompts are excluded from the start.
-- Banking websites are excluded from the start, with your own sites easy to add.
-- Pick the colour excluded windows are covered in.
-- No images ever leave your Mac.
+- Excluded apps and sites are covered with a solid colour before saving, and their text is never read.
+- Password managers and macOS password prompts are excluded by default.
+- Banking sites are excluded by default. You can add your own sites.
+- You can choose the cover colour.
+- Screenshots never leave your Mac.
 
 ### Knows which page you're on
 
-Relapse can note the web address of the tab you're looking at, for better summaries and timesheets.
+Relapse can record the URL of the current browser tab, for better summaries.
 
-- Off until you turn it on, browser by browser, and macOS asks you first.
-- Only asks the browser in front, read-only, and skips private windows where the browser tells them apart.
-- Keeps the address without anything after the `?` or `#`, which can hold searches and logins.
-- Safari, Chrome, Brave, Edge, Vivaldi, Arc and more.
+- Off by default. You turn it on per browser and macOS asks for permission.
+- Only reads the front tab, read-only, and skips private windows where the browser reports them.
+- Strips everything after `?` or `#`, since that can include searches and login tokens.
+- Works with Safari, Chrome, Brave, Edge, Vivaldi, Arc and others.
 
 ### Pause any time
 
-One click on the record button pauses capturing. Click again to carry on.
+Click the record button to pause. Click again to resume.
 
 ### Light or dark
 
-Relapse looks at home either way.
+Follows your system appearance.
 
 ### Set and forget
 
-Relapse keeps capturing from the menu bar, even with its window closed.
+Keeps capturing from the menu bar with the window closed.
 
-- Old screenshots are cleaned up after 30 days so they don't fill up your disk. Change that in Settings.
-- Unchanged screens share one file, so a quiet hour takes up almost no room.
+- Screenshots older than 30 days are deleted. Change this in Settings.
+- If the screen hasn't changed, screenshots share one file, so idle time uses almost no space.
 
 ---
 
 ## New features
 
-### Day at a glance **New**
+### Day at a Glance **New**
 
-Every 15 minutes, Relapse sums up what you worked on. Your whole day in one list, ready for your timesheet.
+A summary of every 15 minutes of your day, in one list. Handy for timesheets.
 
-- Each quarter hour (:00, :15, :30, :45) is summarised as one entry: what you did, the project, client, ticket and kind of work.
-- Built from everything on your screen in those 15 minutes: the windows you had open, the text on screen and what Apple Intelligence saw in your screenshots.
-- Every quarter hour stays its own entry, so a quick job squeezed in between longer ones is never summarised away.
-- Shown in a panel beside your screenshots. Toggle it with the button in the title bar or ⌘T.
-- Written on your Mac by Apple Intelligence. Nothing is sent anywhere.
+- Each quarter hour (:00, :15, :30, :45) gets one entry: what you did, project, client, ticket and type of work.
+- Built from the windows you had open, the text on screen, and what Apple Intelligence saw in the screenshots.
+- Quarter hours are never merged, so a short task between longer ones still shows up.
+- Shown in a side panel. Toggle with the title bar button or ⌘T.
+- Runs on your Mac. Nothing is sent anywhere.
 
 ### Jump to the moment that matters **New**
 
-Click an entry in Day at a Glance to see the screenshot that best shows the work.
+Click an entry in Day at a Glance to jump to the screenshot that best represents it.
 
-- Relapse picks the window you spent longest in, preferring one that names the entry's project or ticket, and the screenshot with the most on it.
-- The entry for the screenshot you're looking at is highlighted.
+- Picks the window you used most, preferring one that mentions the entry's project or ticket, then the screenshot with the most text.
+- The entry for the current screenshot is highlighted.
 
-### Summaries that look as well as read **New**
+### Summaries that see the screenshot **New**
 
-On macOS 27, Apple Intelligence looks at each screenshot as well as reading its text.
+On macOS 27, Apple Intelligence looks at the screenshot itself, not just its text.
 
-- Picks up design work, video calls, diagrams and anything else that's light on text.
-- Still one quick, on-device step per screenshot.
+- Helps with design work, video calls, diagrams and other things without much text.
+- Still a single on-device call per screenshot.
 
 ### Knows when you've walked away **New**
 
-Step away from your Mac and Relapse stops capturing. Your hours stay honest.
+Relapse stops capturing when you're away from your Mac.
 
-- Locked screen, or no keyboard or mouse for five minutes, and capturing stops until you're back.
-- Watching a video or on a call? Apps that keep your display awake keep Relapse capturing too.
-- Day at a Glance counts only the time you were at your Mac, so 8 minutes in a quarter hour shows as 8m.
+- Stops when the screen is locked, or after 5 minutes with no keyboard or mouse input.
+- Keeps capturing if an app is keeping the display awake (videos, calls).
+- Day at a Glance only counts time you were there, so 8 minutes in a quarter hour shows as 8m.
+
+### Opens when you log in **New**
+
+Turn on Open at login to start Relapse with your Mac.
+
+- Off by default. Turn it on in Settings.
+- Also listed in System Settings > General > Login Items.

@@ -12,23 +12,19 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// glanceEntry is a period of the day, as Day at a Glance shows it. Periods
-// are never joined, even back to back on one project: a short stretch of
-// other work in one would be summarised away.
+// glanceEntry is one row in Day at a Glance. Periods are never merged, even
+// back to back on the same project, or short bits of other work disappear.
 type glanceEntry struct {
 	Start, End time.Time
-	// Captured is the time captured in it, 30 seconds a capture: time away
-	// from the computer is not.
-	Captured  time.Duration
-	Client    string
-	Project   string
-	Reference string
-	Activity  string
-	// Description is what was done.
+	// Captured excludes time away from the computer.
+	Captured    time.Duration
+	Client      string
+	Project     string
+	Reference   string
+	Activity    string
 	Description string
 }
 
-// details is the entry's project, reference and client, for showing.
 func (e glanceEntry) details() string {
 	var parts []string
 	for _, p := range []string{e.Project, e.Reference, e.Client} {
@@ -39,9 +35,7 @@ func (e glanceEntry) details() string {
 	return strings.Join(parts, "  ·  ")
 }
 
-// glanceEntries makes entries of a day's period summaries, the earliest
-// first. Periods without a summary (turned off, declined or failed) are left
-// out.
+// glanceEntries skips periods with no summary (excluded, declined, failed).
 func glanceEntries(periods []periodSummary) []glanceEntry {
 	var out []glanceEntry
 	for _, p := range periods {
@@ -77,7 +71,6 @@ var (
 	glanceRowNow = s.Of(glanceRow, s.Background(currentColor.Alpha(0.16)), s.Hover(s.Background(currentColor.Alpha(0.24))))
 )
 
-// glanceButton shows and hides the day at a glance.
 func (m *mainUI) glanceButton() {
 	tip := func() string {
 		if m.showGlance.Get() {
@@ -98,8 +91,7 @@ func (m *mainUI) glanceButton() {
 
 func (m *mainUI) toggleGlance() { m.showGlance.Set(!m.showGlance.Peek()) }
 
-// glance is the panel listing the day's entries; a click on one shows its
-// first capture.
+// glance is the side panel. Clicking an entry jumps to its best capture.
 func (m *mainUI) glance() {
 	ui.Column().Label("Day at a Glance").Style(glancePanel).Children(func() {
 		ui.Show(func() bool { return len(m.entries.Get()) == 0 }, func() {
@@ -116,7 +108,7 @@ func (m *mainUI) glanceRow(e glanceEntry) {
 	label := e.Start.Format("3:04") + " – " + e.End.Format("3:04 PM")
 	ui.ButtonBase().Label(label + ": " + e.Description).
 		Style(s.Dynamic(func() s.Attr {
-			// The entry of the capture shown.
+			// Highlight the entry containing the selected capture.
 			if i := m.index.Get(); i >= 0 {
 				if t := m.slotTime(i); !t.Before(e.Start) && t.Before(e.End) {
 					return glanceRowNow
@@ -141,7 +133,7 @@ func (m *mainUI) glanceRow(e glanceEntry) {
 		})
 }
 
-// showEntry shows the capture that best shows entry e, else its start.
+// showEntry jumps to e's best capture, or its start if none.
 func (m *mainUI) showEntry(e glanceEntry) {
 	date := m.date.Peek()
 	go func() {
@@ -160,7 +152,6 @@ func (m *mainUI) showEntry(e glanceEntry) {
 	}()
 }
 
-// loadGlance loads the entries of the day shown, off the main thread.
 func (m *mainUI) loadGlance() {
 	m.sheetLoads++
 	load, date := m.sheetLoads, m.date.Peek()
@@ -179,7 +170,6 @@ func (m *mainUI) loadGlance() {
 	}()
 }
 
-// periodWritten is told of each period summary written, starting at start.
 func (m *mainUI) periodWritten(start time.Time) {
 	m.ctx.Post(func() {
 		if bod(start).Equal(m.date.Peek()) {
@@ -188,18 +178,15 @@ func (m *mainUI) periodWritten(start time.Time) {
 	})
 }
 
-// entryCapture is a capture of an entry, as bestCapture weighs it.
 type entryCapture struct {
 	RowNum   int    `db:"row_num"`
 	App      string `db:"app"`
 	Title    string `db:"title"`
 	Location string `db:"location"`
-	// TextLen is how much text was read in it.
-	TextLen int `db:"text_len"`
+	TextLen  int    `db:"text_len"` // OCR text length
 }
 
-// EntryCapture returns the slot of the capture that best shows what entry e
-// was: see bestCapture. ok is false where it has none.
+// EntryCapture returns the slot of bestCapture for e.
 func (srv *server) EntryCapture(ctx context.Context, e glanceEntry) (slot int, ok bool, err error) {
 	var caps []entryCapture
 	err = srv.db.SelectContext(ctx, &caps, `
@@ -219,11 +206,10 @@ func (srv *server) EntryCapture(ctx context.Context, e glanceEntry) (slot int, o
 	return caps[i].RowNum, true, nil
 }
 
-// bestCapture is the index of the capture of caps that best shows entry e,
-// -1 for none: the window in front longest, much more so if its title or
-// address names the entry's project or reference; between equals, the one
-// with the most text read, the fullest view of the work. Never one of an
-// app excluded.
+// bestCapture picks the most representative capture for e, or -1.
+// Score is how long that window was in front, with a big bonus if its title
+// or URL mentions the project or reference. Ties go to the most OCR text.
+// Excluded apps are skipped.
 func bestCapture(caps []entryCapture, e glanceEntry, excluded []string) int {
 	type window struct{ app, title string }
 	counts := map[window]int{}
@@ -246,7 +232,7 @@ func bestCapture(caps []entryCapture, e glanceEntry, excluded []string) int {
 		}
 		score := counts[window{c.App, c.Title}]
 		if names(c) {
-			score += len(caps) // outweighs any window that does not
+			score += len(caps) // always beats a non-match
 		}
 		if best < 0 || score > bestScore || score == bestScore && c.TextLen > caps[best].TextLen {
 			best, bestScore = i, score

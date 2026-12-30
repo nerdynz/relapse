@@ -11,8 +11,7 @@ import (
 	"github.com/nerdynz/relapse/modules/apple"
 )
 
-// fakeModel writes a summary naming the app, or returns the error given for
-// it.
+// fakeModel returns a summary naming the app, or the configured error.
 type fakeModel struct {
 	ready   error
 	errs    map[string]error
@@ -58,7 +57,7 @@ func TestWriteSummaries(t *testing.T) {
 		{"2026-12-27T10:00:00+13:00", "a.webp", "Zed", "tax.go — invoice-api", "/src/invoice-api/tax.go"},
 		{"2026-12-27T10:00:30+13:00", "b.webp", "1Password", "Vault", ""},
 		{"2026-12-27T10:01:00+13:00", "c.webp", "Mail", "Offsite", ""},
-		// Unchanged since: the same file, and its summary.
+		// Unchanged screen: same file, same summary.
 		{"2026-12-27T10:01:30+13:00", "c.webp", "Mail", "Offsite", ""},
 		{"2026-12-27T10:02:00+13:00", "unread.webp", "Zed", "", ""},
 	} {
@@ -84,7 +83,7 @@ func TestWriteSummaries(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The newest first; none asked of an app turned off.
+	// Newest first; excluded apps never sent.
 	if len(model.shown) != 2 || model.shown[0].App != "Mail" || model.shown[1].App != "Zed" {
 		t.Fatalf("asked of %+v, want Mail then Zed", model.shown)
 	}
@@ -107,7 +106,7 @@ func TestWriteSummaries(t *testing.T) {
 		t.Errorf("summary of a capture not read: %+v, %v; want none", got, err)
 	}
 
-	// Busy is tried again later: nothing is kept.
+	// Busy is retried later; nothing stored.
 	db.MustExec(`INSERT INTO capture (row_num, dt, fullpath, app_name) VALUES (0, '2026-12-27T10:03:00+13:00', 'd.webp', 'Safari')`)
 	db.MustExec(`INSERT INTO capture_text (fullpath, text) VALUES ('d.webp', 'x')`)
 	model.errs["Safari"] = apple.ErrBusy
@@ -167,8 +166,7 @@ func TestFrontWindow(t *testing.T) {
 	}
 }
 
-// TestSettingsReading turns summaries on, which start off, and text
-// reading off, which starts on.
+// TestSettingsReading: summaries start off, OCR starts on.
 func TestSettingsReading(t *testing.T) {
 	db, err := openDB(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -193,8 +191,8 @@ func TestSettingsReading(t *testing.T) {
 		summaries, _ = tt.AccessByRole(ui.RoleSwitch, "Write summaries")
 		return
 	}
-	// By the switches: tt.Checked and tt.Click find the headings, of the
-	// same text.
+	// Use the switches: tt.Checked and tt.Click match the headings, which have
+	// the same text.
 	click := func(name string) {
 		t.Helper()
 		sw, ok := tt.AccessByRole(ui.RoleSwitch, name)
@@ -215,7 +213,7 @@ func TestSettingsReading(t *testing.T) {
 	if s := saved(); s.ReadText || !s.Summaries || srv.readsText() {
 		t.Errorf("text reading turned off: saved %+v", s)
 	}
-	// Summaries need text: turned off, they cannot be turned on again.
+	// Summaries need OCR: with it off, summaries can't be enabled.
 	click("Write summaries")
 	click("Write summaries")
 	if saved().Summaries {
@@ -229,8 +227,7 @@ func TestSettingsReading(t *testing.T) {
 	}
 }
 
-// TestOldEntriesTable keeps the summaries kept before they were called
-// summaries, in capture_entry.
+// TestOldEntriesTable migrates the old capture_entry table.
 func TestOldEntriesTable(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "test.db")
 	db, err := openDB(path)

@@ -11,41 +11,29 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// viewer shows the capture chosen, which it decodes off the main thread,
-// fitted to its box, then zoomed and panned. Its methods run on the main
-// thread.
+// viewer shows the selected capture with zoom, pan and text selection.
+// Decoding happens off the main thread. Main thread only otherwise.
 type viewer struct {
 	ctx *ui.Context
 	el  ui.Element
 
-	// bitmap is the capture shown, nil when there is none; want is the
-	// path of the one to show, which may still be decoding.
 	bitmap *ui.Signal[*ui.Bitmap]
-	want   string
-	// requests takes the path to decode next: a newer one replaces one
-	// that waits, so scrubbing decodes only where it stops.
+	want   string // path we want shown; may still be decoding
+	// requests has room for one; newer paths replace older ones so scrubbing
+	// only decodes where it stops.
 	requests chan string
 	cache    bitmapCache
 
-	// zoom is the scale past fitting the box; pan moves the image from its
-	// center, in DIPs.
-	zoom *ui.Signal[float32]
-	pan  ui.Point
+	zoom *ui.Signal[float32] // relative to fit
+	pan  ui.Point            // offset from center
 
-	// loadText loads the text read in a capture; text is that of the
-	// capture shown, nil until it loads. overText is whether the pointer is
-	// over some.
-	loadText func(ctx context.Context, path string) ([]textLine, error)
-	// loadSummary loads a capture's summary; summary is that of the capture
-	// shown, nil while it has none.
+	loadText    func(ctx context.Context, path string) ([]textLine, error)
 	loadSummary func(ctx context.Context, path string) (*captureSummary, error)
 	summary     *ui.Signal[*captureSummary]
-	// showSummary is whether the summary shows, which its button toggles.
 	showSummary *ui.Signal[bool]
 	text        *textLayout
 	overText    *ui.Signal[bool]
-	// anchor and focus are the words the selection starts and ends at, -1
-	// for none.
+	// Selection word indexes, -1 for none.
 	anchor, focus int
 }
 
@@ -72,33 +60,30 @@ var (
 		s.FontSize(13), s.Hover(s.Background(s.Palette.SurfaceHover)), s.Pressed(s.Background(s.Palette.SurfacePressed)))
 	zoomLabel      = s.Of(s.Width(44), s.FontSize(12), s.TextAlign(s.Center), s.TextColor(s.Palette.TextMuted))
 	selectionColor = s.RGBA(10, 132, 255, 0.35)
-	// The summary's button, in the panel of the time: dim while it is hidden.
-	summaryButton = s.Of(s.Width(22), s.Height(20), s.Radius(5), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+	summaryButton  = s.Of(s.Width(22), s.Height(20), s.Radius(5), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 		s.Hover(s.Background(s.Palette.SurfaceHover)), s.Pressed(s.Background(s.Palette.SurfacePressed)))
 	summaryIcon = svgIcon(`<path d="M3 4h10M3 8h10M3 12h6"/>`)
 	emptyText   = s.Of(s.FontSize(14), s.TextColor(s.Palette.TextMuted))
 )
 
-// zoomScrollDistance is how far a scroll goes, in DIPs, to zoom by 10%: a
-// wheel's notch is 40 on macOS.
+// Scroll points per 10% zoom. A mouse wheel notch is 40 on macOS.
 const zoomScrollDistance = 30
 
-// dragDistance is how far a press moves, in DIPs, before it is a drag.
+// Points moved before a press counts as a drag.
 const dragDistance = 3
 
 func (v *viewer) view(m *mainUI) {
-	// The decoder lasts as long as the window.
 	go v.decode(v.ctx, v.requests)
 	ui.OnCleanup(func() { close(v.requests) })
 
 	ui.Shortcut(ui.Cmd, ui.KeyC, v.copy)
 
-	// A drag from text selects it; from anywhere else it pans.
+	// Drag on text selects, anywhere else pans.
 	var dragging, selecting, moved bool
-	// at is where the pointer is, for the menu, which is not told.
+	// at is tracked for the context menu, which doesn't get coordinates.
 	var from, last, at ui.Point
 	selectWords := func(anchor, focus int) {
-		// The next capture would take the selection away.
+		// Stop following or the next capture clears the selection.
 		m.following.Set(false)
 		v.selectWords(anchor, focus)
 	}
@@ -120,7 +105,7 @@ func (v *viewer) view(m *mainUI) {
 			v.overText.Set(v.wordAt(x, y) >= 0)
 		}).
 		ContextMenu(func(menu *ui.Menu) {
-			// Off the selection, it is for the word there.
+			// Right-click outside the selection selects that word.
 			if word := v.wordAt(at.X, at.Y); word >= 0 && !v.isSelected(word) {
 				selectWords(word, word)
 			}
@@ -172,9 +157,8 @@ func (v *viewer) view(m *mainUI) {
 			}
 		}).
 		OnScroll(func(ev ui.ScrollEvent) bool {
-			// Scrolling zooms about the pointer, up to zoom in, as the wheel
-			// did in the web viewer; with ⌥ it pans. A touchpad's coasting
-			// after the fingers lift would zoom on its own, so it is left out.
+			// Scroll zooms at the pointer, ⌥ scroll pans. Ignore trackpad
+			// momentum or it keeps zooming after you let go.
 			if ev.Mods&ui.Alt != 0 {
 				v.panBy(-ev.DX, -ev.DY)
 				return true
@@ -258,8 +242,8 @@ func (v *viewer) view(m *mainUI) {
 	})
 }
 
-// show shows the capture at path, "" for none. The capture shown before
-// stays while the next decodes.
+// show displays path ("" for none). The previous image stays up while the
+// next one decodes.
 func (v *viewer) show(path string) {
 	v.want = path
 	if path == "" {
@@ -300,7 +284,6 @@ func (v *viewer) decode(c *ui.Context, requests <-chan string) {
 	}
 }
 
-// present shows bm, the capture wanted, or nothing, and loads its text.
 func (v *viewer) present(bm *ui.Bitmap) {
 	v.bitmap.Set(bm)
 	v.setText(nil)
@@ -311,8 +294,7 @@ func (v *viewer) present(bm *ui.Bitmap) {
 	}
 }
 
-// summaryWritten is told of each capture whose summary has been written, which
-// is a little after it is saved.
+// summaryWritten reloads the summary if it's for the capture being shown.
 func (v *viewer) summaryWritten(path string) {
 	if bm := v.bitmap.Peek(); bm != nil && path == v.want {
 		v.fetchSummary(path, bm)
@@ -363,7 +345,7 @@ func (v *viewer) setText(text *textLayout) {
 	v.selectWords(-1, -1)
 }
 
-// toImage returns where x, y (in the box) is in the capture, in its pixels.
+// toImage converts view coordinates to image pixels.
 func (v *viewer) toImage(x, y float32) ui.Point {
 	bm := v.bitmap.Peek()
 	b := v.el.Bounds()
@@ -372,7 +354,7 @@ func (v *viewer) toImage(x, y float32) ui.Point {
 	return ui.Point{X: (x - r.X) * float32(bw) / r.W, Y: (y - r.Y) * float32(bh) / r.H}
 }
 
-// wordAt returns the word at x, y (in the box), -1 for none.
+// wordAt returns the word index at view x, y, or -1.
 func (v *viewer) wordAt(x, y float32) int {
 	if v.text == nil || v.bitmap.Peek() == nil {
 		return -1
@@ -387,7 +369,6 @@ func (v *viewer) selectWords(anchor, focus int) {
 	}
 }
 
-// selection returns what is selected, nil for nothing.
 func (v *viewer) selection() []textRun {
 	if v.text == nil {
 		return nil
@@ -399,14 +380,13 @@ func (v *viewer) isSelected(word int) bool {
 	return slices.ContainsFunc(v.selection(), func(r textRun) bool { return word >= r.first && word <= r.last })
 }
 
-// copy puts the text selected on the clipboard.
 func (v *viewer) copy() {
 	if runs := v.selection(); len(runs) > 0 {
 		v.ctx.WriteClipboard(v.text.text(runs))
 	}
 }
 
-// imageRect is where the bitmap shows in a box of w×h at 0,0.
+// imageRect is the image's rect in a w×h view, after fit, zoom and pan.
 func (v *viewer) imageRect(bm *ui.Bitmap, w, h float32) ui.Rect {
 	bw, bh := bm.Size()
 	scale := min(w/float32(bw), h/float32(bh)) * v.zoom.Peek()
@@ -442,14 +422,13 @@ func (v *viewer) panBy(dx, dy float32) {
 	v.el.Repaint()
 }
 
-// zoomBy zooms about the middle of the box.
+// zoomBy zooms around the center.
 func (v *viewer) zoomBy(factor float32) {
 	b := v.el.Bounds()
 	v.zoomAt(factor, b.W/2, b.H/2)
 }
 
-// zoomAt zooms by factor, keeping the point of the image at x, y (in the
-// box) where it is.
+// zoomAt zooms keeping the point under x, y fixed.
 func (v *viewer) zoomAt(factor, x, y float32) {
 	bm := v.bitmap.Peek()
 	if bm == nil {
@@ -474,7 +453,7 @@ func (v *viewer) reset() {
 	}
 }
 
-// bitmapCache keeps the bitmaps shown last, for going back and forth.
+// bitmapCache is a small FIFO of recently decoded bitmaps.
 type bitmapCache struct {
 	max   int
 	paths []string
