@@ -58,6 +58,11 @@ tasks:
         fi
         go tool mygo build -sign "${id:--}"
 
+  readme:
+    summary: Replaces the top of readme.md with the nerdy.co.nz/relapse page, keeping the section below it
+    cmds:
+      - go run ./scripts/syncreadme
+
   test:
     summary: Runs the view tests
     cmds:
