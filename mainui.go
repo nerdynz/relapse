@@ -35,16 +35,16 @@ type mainUI struct {
 
 	viewer *viewer
 
-	// entries is the day's timesheet, which shows while showTimesheet.
-	entries       *ui.Signal[[]timesheetEntry]
-	showTimesheet *ui.Signal[bool]
+	// entries is the day at a glance, which shows while showGlance.
+	entries    *ui.Signal[[]glanceEntry]
+	showGlance *ui.Signal[bool]
 
 	// loads counts the loads started: a load that finishes after a later
 	// one started is dropped. toLatest has the next load go to the day's
 	// latest capture.
 	loads    int
 	toLatest bool
-	// sheetLoads counts the timesheet's loads, as loads does the day's.
+	// sheetLoads counts the day at a glance's loads, as loads does the day's.
 	sheetLoads int
 }
 
@@ -54,7 +54,7 @@ type dayLoader interface {
 	LoadCaptureText(ctx context.Context, fullpath string) ([]textLine, error)
 	LoadCaptureSummary(ctx context.Context, fullpath string) (*captureSummary, error)
 	LoadPeriodSummaries(ctx context.Context, bod time.Time) ([]periodSummary, error)
-	EntryCapture(ctx context.Context, e timesheetEntry) (slot int, ok bool, err error)
+	EntryCapture(ctx context.Context, e glanceEntry) (slot int, ok bool, err error)
 	urlAccessProblem() string
 	askURLAccess()
 }
@@ -75,9 +75,9 @@ func newMainUI(srv dayLoader) *mainUI {
 		paused:          ui.NewSignal(capturePaused.Load()),
 		viewer:          v,
 		// Each load is new: no two are compared.
-		entries:       ui.NewSignalFunc[[]timesheetEntry](nil, func(a, b []timesheetEntry) bool { return false }),
-		showTimesheet: ui.NewSignal(true),
-		toLatest:      true,
+		entries:    ui.NewSignalFunc[[]glanceEntry](nil, func(a, b []glanceEntry) bool { return false }),
+		showGlance: ui.NewSignal(true),
+		toLatest:   true,
 	}
 }
 
@@ -135,7 +135,7 @@ func (m *mainUI) view() {
 			return
 		}
 		m.load()
-		m.loadTimesheet()
+		m.loadGlance()
 	})
 	// Show the capture chosen.
 	ui.Watch(func() string {
@@ -151,7 +151,7 @@ func (m *mainUI) view() {
 	ui.Shortcut(ui.Shift, ui.KeyRight, func() { m.step(10) })
 	ui.Shortcut(0, ui.KeyUp, func() { m.shiftDay(-1) })
 	ui.Shortcut(0, ui.KeyDown, func() { m.shiftDay(1) })
-	ui.Shortcut(ui.Cmd, ui.KeyT, m.toggleTimesheet)
+	ui.Shortcut(ui.Cmd, ui.KeyT, m.toggleGlance)
 
 	ui.Column().Style(fill).Children(func() {
 		m.bar(c.TitleBar())
@@ -159,7 +159,7 @@ func (m *mainUI) view() {
 		urlAccessWarning(urlAccessCheck(m.srv.urlAccessProblem), m.srv.askURLAccess, showSettingsWindow)
 		ui.Row().Style(s.Grow(1), s.MinHeight(0), s.Align(s.Stretch)).Children(func() {
 			m.viewer.view(m)
-			ui.Show(m.showTimesheet, m.timesheet)
+			ui.Show(m.showGlance, m.glance)
 		})
 	})
 }
@@ -182,7 +182,7 @@ func (m *mainUI) bar(titleBar ui.Reader[ui.TitleBar]) {
 		m.recordButton()
 		m.liveButton()
 		ui.Text(m.totalText).Style(totalLabel).Tooltip("Time captured on this day")
-		m.timesheetButton()
+		m.glanceButton()
 	})
 }
 

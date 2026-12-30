@@ -12,9 +12,9 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// timesheetEntry is a stretch of the day's periods worked on one project:
+// glanceEntry is a stretch of the day's periods worked on one project:
 // back-to-back periods of the same project and client make one.
-type timesheetEntry struct {
+type glanceEntry struct {
 	Start, End time.Time
 	// Captured is the time captured in it, 30 seconds a capture: time away
 	// from the computer is not.
@@ -28,7 +28,7 @@ type timesheetEntry struct {
 }
 
 // details is the entry's project, reference and client, for showing.
-func (e timesheetEntry) details() string {
+func (e glanceEntry) details() string {
 	var parts []string
 	for _, p := range []string{e.Project, e.Reference, e.Client} {
 		if p != "" {
@@ -38,11 +38,11 @@ func (e timesheetEntry) details() string {
 	return strings.Join(parts, "  ·  ")
 }
 
-// timesheetEntries makes entries of a day's period summaries, the earliest
+// glanceEntries makes entries of a day's period summaries, the earliest
 // first. Periods without a summary (turned off, declined or failed) are left
 // out.
-func timesheetEntries(periods []periodSummary) []timesheetEntry {
-	var out []timesheetEntry
+func glanceEntries(periods []periodSummary) []glanceEntry {
+	var out []glanceEntry
 	for _, p := range periods {
 		if p.Status != "" || p.Description == "" {
 			continue
@@ -66,7 +66,7 @@ func timesheetEntries(periods []periodSummary) []timesheetEntry {
 				continue
 			}
 		}
-		out = append(out, timesheetEntry{Start: start, End: end, Captured: time.Duration(p.Captures) * captureEvery, Client: p.Client, Project: p.Project,
+		out = append(out, glanceEntry{Start: start, End: end, Captured: time.Duration(p.Captures) * captureEvery, Client: p.Client, Project: p.Project,
 			Reference: p.Reference, Activity: p.Activity, Descriptions: []string{p.Description}})
 	}
 	return out
@@ -81,61 +81,61 @@ func formatDuration(d time.Duration) string {
 }
 
 var (
-	timesheetIcon  = svgIcon(`<rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M5 6h6M5 8.5h6M5 11h3.5"/>`)
-	timesheetPanel = s.Of(s.Width(340), s.NoShrink(true), s.MinHeight(0), s.Background(s.Palette.Surface),
+	glanceIcon  = svgIcon(`<rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M5 6h6M5 8.5h6M5 11h3.5"/>`)
+	glancePanel = s.Of(s.Width(340), s.NoShrink(true), s.MinHeight(0), s.Background(s.Palette.Surface),
 		s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 0, 1))
-	timesheetRow = s.Of(s.Direction(s.Vertical), s.Align(s.Stretch), s.Gap(3), s.Padding(10, 14), s.Radius(0),
+	glanceRow = s.Of(s.Direction(s.Vertical), s.Align(s.Stretch), s.Gap(3), s.Padding(10, 14), s.Radius(0),
 		s.BorderColor(s.Palette.Border), s.BorderWidth(0, 0, 1, 0),
 		s.Hover(s.Background(s.Palette.SurfaceHover)), s.Pressed(s.Background(s.Palette.SurfacePressed)))
-	timesheetRowNow = s.Of(timesheetRow, s.Background(currentColor.Alpha(0.16)), s.Hover(s.Background(currentColor.Alpha(0.24))))
+	glanceRowNow = s.Of(glanceRow, s.Background(currentColor.Alpha(0.16)), s.Hover(s.Background(currentColor.Alpha(0.24))))
 )
 
-// timesheetButton shows and hides the timesheet.
-func (m *mainUI) timesheetButton() {
+// glanceButton shows and hides the day at a glance.
+func (m *mainUI) glanceButton() {
 	tip := func() string {
-		if m.showTimesheet.Get() {
-			return "Hide Timesheet (⌘T)"
+		if m.showGlance.Get() {
+			return "Hide Day at a Glance (⌘T)"
 		}
-		return "Show Timesheet (⌘T)"
+		return "Show Day at a Glance (⌘T)"
 	}
-	ui.ButtonBase().Label("Toggle Timesheet (⌘T)").Tooltip(tip).Checked(m.showTimesheet.Get).
+	ui.ButtonBase().Label("Toggle Day at a Glance (⌘T)").Tooltip(tip).Checked(m.showGlance.Get).
 		Style(iconButton, s.Dynamic(func() s.Attr {
-			if m.showTimesheet.Get() {
+			if m.showGlance.Get() {
 				return s.Background(s.Palette.SurfacePressed)
 			}
 			return s.TextColor(s.Palette.TextMuted)
 		})).
-		OnClick(m.toggleTimesheet).
-		Children(func() { ui.Icon(timesheetIcon).Style(iconSize) })
+		OnClick(m.toggleGlance).
+		Children(func() { ui.Icon(glanceIcon).Style(iconSize) })
 }
 
-func (m *mainUI) toggleTimesheet() { m.showTimesheet.Set(!m.showTimesheet.Peek()) }
+func (m *mainUI) toggleGlance() { m.showGlance.Set(!m.showGlance.Peek()) }
 
-// timesheet is the panel listing the day's entries; a click on one shows its
+// glance is the panel listing the day's entries; a click on one shows its
 // first capture.
-func (m *mainUI) timesheet() {
-	ui.Column().Label("Timesheet").Style(timesheetPanel).Children(func() {
+func (m *mainUI) glance() {
+	ui.Column().Label("Day at a Glance").Style(glancePanel).Children(func() {
 		ui.Show(func() bool { return len(m.entries.Get()) == 0 }, func() {
 			ui.Text("Nothing summarised on this day. Each quarter hour is summarised a few minutes after it ends, while Summaries are on in Settings.").
 				Style(hint, s.Padding(14))
 		})
 		ui.ScrollView().Style(s.Grow(1), s.MinHeight(0)).Children(func() {
-			ui.For(m.entries, func(e timesheetEntry) int64 { return e.Start.Unix() }, m.timesheetRow)
+			ui.For(m.entries, func(e glanceEntry) int64 { return e.Start.Unix() }, m.glanceRow)
 		})
 	})
 }
 
-func (m *mainUI) timesheetRow(e timesheetEntry) {
+func (m *mainUI) glanceRow(e glanceEntry) {
 	label := e.Start.Format("3:04") + " – " + e.End.Format("3:04 PM")
 	ui.ButtonBase().Label(label + ": " + strings.Join(e.Descriptions, "; ")).
 		Style(s.Dynamic(func() s.Attr {
 			// The entry of the capture shown.
 			if i := m.index.Get(); i >= 0 {
 				if t := m.slotTime(i); !t.Before(e.Start) && t.Before(e.End) {
-					return timesheetRowNow
+					return glanceRowNow
 				}
 			}
-			return timesheetRow
+			return glanceRow
 		})).
 		OnClick(func() { m.showEntry(e) }).
 		Children(func() {
@@ -157,7 +157,7 @@ func (m *mainUI) timesheetRow(e timesheetEntry) {
 }
 
 // showEntry shows the capture that best shows entry e, else its start.
-func (m *mainUI) showEntry(e timesheetEntry) {
+func (m *mainUI) showEntry(e glanceEntry) {
 	date := m.date.Peek()
 	go func() {
 		slot, ok, err := m.srv.EntryCapture(context.Background(), e)
@@ -175,8 +175,8 @@ func (m *mainUI) showEntry(e timesheetEntry) {
 	}()
 }
 
-// loadTimesheet loads the entries of the day shown, off the main thread.
-func (m *mainUI) loadTimesheet() {
+// loadGlance loads the entries of the day shown, off the main thread.
+func (m *mainUI) loadGlance() {
 	m.sheetLoads++
 	load, date := m.sheetLoads, m.date.Peek()
 	go func() {
@@ -186,10 +186,10 @@ func (m *mainUI) loadTimesheet() {
 				return
 			}
 			if err != nil {
-				logrus.Errorf("load timesheet of %s: %v", date.Format(time.DateOnly), err)
+				logrus.Errorf("load day at a glance of %s: %v", date.Format(time.DateOnly), err)
 				return
 			}
-			m.entries.Set(timesheetEntries(periods))
+			m.entries.Set(glanceEntries(periods))
 		})
 	}()
 }
@@ -198,7 +198,7 @@ func (m *mainUI) loadTimesheet() {
 func (m *mainUI) periodWritten(start time.Time) {
 	m.ctx.Post(func() {
 		if bod(start).Equal(m.date.Peek()) {
-			m.loadTimesheet()
+			m.loadGlance()
 		}
 	})
 }
@@ -215,7 +215,7 @@ type entryCapture struct {
 
 // EntryCapture returns the slot of the capture that best shows what entry e
 // was: see bestCapture. ok is false where it has none.
-func (srv *server) EntryCapture(ctx context.Context, e timesheetEntry) (slot int, ok bool, err error) {
+func (srv *server) EntryCapture(ctx context.Context, e glanceEntry) (slot int, ok bool, err error) {
 	var caps []entryCapture
 	err = srv.db.SelectContext(ctx, &caps, `
 	SELECT c.row_num, COALESCE(c.app_name, '') AS app, COALESCE(c.window_title, '') AS title,
@@ -239,7 +239,7 @@ func (srv *server) EntryCapture(ctx context.Context, e timesheetEntry) (slot int
 // address names the entry's project or reference; between equals, the one
 // with the most text read, the fullest view of the work. Never one of an
 // app excluded.
-func bestCapture(caps []entryCapture, e timesheetEntry, excluded []string) int {
+func bestCapture(caps []entryCapture, e glanceEntry, excluded []string) int {
 	type window struct{ app, title string }
 	counts := map[window]int{}
 	for _, c := range caps {

@@ -4,21 +4,21 @@ import (
 	"testing"
 )
 
-func TestTimesheetEntries(t *testing.T) {
+func TestGlanceEntries(t *testing.T) {
 	p := func(start, end, project, desc, status string) periodSummary {
 		return periodSummary{Start: "2026-12-30T" + start + ":00+13:00", End: "2026-12-30T" + end + ":00+13:00", Captures: 20,
 			captureSummary: captureSummary{Project: project, Description: desc, Status: status}}
 	}
-	got := timesheetEntries([]periodSummary{
+	got := glanceEntries([]periodSummary{
 		// Back to back on relapse: one entry, each description once.
 		p("09:00", "09:15", "relapse", "Period summaries", ""),
 		p("09:15", "09:30", "relapse", "Image hints", ""),
 		p("09:30", "09:45", "relapse", "Image hints", ""),
 		// Another project, then relapse again after it: entries of their own.
 		p("09:45", "10:00", "cliq", "Time entries", ""),
-		p("10:00", "10:15", "relapse", "Timesheet panel", ""),
+		p("10:00", "10:15", "relapse", "Glance panel", ""),
 		// Not back to back: its own.
-		p("10:30", "10:45", "relapse", "Timesheet panel", ""),
+		p("10:30", "10:45", "relapse", "Glance panel", ""),
 		// No project: never merged.
 		p("10:45", "11:00", "", "Email", ""),
 		p("11:00", "11:15", "", "Email", ""),
@@ -55,14 +55,14 @@ func TestBestCapture(t *testing.T) {
 		{RowNum: 5, App: "1Password", Title: "relapse", TextLen: 5000},
 	}
 	// The project's window, over the one in front longer; the most text of it.
-	if i := bestCapture(caps, timesheetEntry{Project: "relapse"}, []string{"1Password"}); i != 4 {
+	if i := bestCapture(caps, glanceEntry{Project: "relapse"}, []string{"1Password"}); i != 4 {
 		t.Errorf("for relapse: %d, want 4", i)
 	}
 	// Naming nothing: the window in front longest.
-	if i := bestCapture(caps, timesheetEntry{Project: "cliq"}, []string{"1Password"}); i != 0 {
+	if i := bestCapture(caps, glanceEntry{Project: "cliq"}, []string{"1Password"}); i != 0 {
 		t.Errorf("for cliq: %d, want 0", i)
 	}
-	if i := bestCapture(caps[5:], timesheetEntry{}, []string{"1Password"}); i != -1 {
+	if i := bestCapture(caps[5:], glanceEntry{}, []string{"1Password"}); i != -1 {
 		t.Errorf("of an app excluded alone: %d, want -1", i)
 	}
 }

@@ -89,9 +89,9 @@ Relapse keeps capturing from the menu bar, even with its window closed.
 
 ## New features
 
-### Your day as a timesheet **New**
+### Day at a glance **New**
 
-Every 15 minutes, Relapse writes a timesheet line for what you worked on. Your day, ready to bill.
+Every 15 minutes, Relapse sums up what you worked on. Your whole day in one list, ready for your timesheet.
 
 - Each quarter hour (:00, :15, :30, :45) is summarised as one entry: what you did, the project, client, ticket and kind of work.
 - Built from everything on your screen in those 15 minutes: the windows you had open, the text on screen and what Apple Intelligence saw in your screenshots.
@@ -101,7 +101,7 @@ Every 15 minutes, Relapse writes a timesheet line for what you worked on. Your d
 
 ### Jump to the moment that matters **New**
 
-Click a timesheet entry to see the screenshot that best shows the work.
+Click an entry in Day at a Glance to see the screenshot that best shows the work.
 
 - Relapse picks the window you spent longest in, preferring one that names the entry's project or ticket, and the screenshot with the most on it.
 - The entry for the screenshot you're looking at is highlighted.
@@ -119,4 +119,4 @@ Step away from your Mac and Relapse stops capturing. Your hours stay honest.
 
 - Locked screen, or no keyboard or mouse for five minutes, and capturing stops until you're back.
 - Watching a video or on a call? Apps that keep your display awake keep Relapse capturing too.
-- Timesheet entries count only the time you were at your Mac, so 8 minutes in a quarter hour shows as 8m.
+- Day at a Glance counts only the time you were at your Mac, so 8 minutes in a quarter hour shows as 8m.
