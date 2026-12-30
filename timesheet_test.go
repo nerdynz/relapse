@@ -43,3 +43,25 @@ func TestTimesheetEntries(t *testing.T) {
 		t.Errorf("durations %s, %s", formatDuration(d), formatDuration(d*2))
 	}
 }
+
+func TestBestCapture(t *testing.T) {
+	caps := []entryCapture{
+		{RowNum: 0, App: "Slack", Title: "general", TextLen: 900},
+		{RowNum: 1, App: "Slack", Title: "general", TextLen: 900},
+		{RowNum: 2, App: "Slack", Title: "general", TextLen: 900},
+		{RowNum: 3, App: "Zed", Title: "periods.go — relapse", TextLen: 200},
+		{RowNum: 4, App: "Zed", Title: "periods.go — relapse", TextLen: 800},
+		{RowNum: 5, App: "1Password", Title: "relapse", TextLen: 5000},
+	}
+	// The project's window, over the one in front longer; the most text of it.
+	if i := bestCapture(caps, timesheetEntry{Project: "relapse"}, []string{"1Password"}); i != 4 {
+		t.Errorf("for relapse: %d, want 4", i)
+	}
+	// Naming nothing: the window in front longest.
+	if i := bestCapture(caps, timesheetEntry{Project: "cliq"}, []string{"1Password"}); i != 0 {
+		t.Errorf("for cliq: %d, want 0", i)
+	}
+	if i := bestCapture(caps[5:], timesheetEntry{}, []string{"1Password"}); i != -1 {
+		t.Errorf("of an app excluded alone: %d, want -1", i)
+	}
+}

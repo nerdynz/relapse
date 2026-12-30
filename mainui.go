@@ -54,6 +54,7 @@ type dayLoader interface {
 	LoadCaptureText(ctx context.Context, fullpath string) ([]textLine, error)
 	LoadCaptureSummary(ctx context.Context, fullpath string) (*captureSummary, error)
 	LoadPeriodSummaries(ctx context.Context, bod time.Time) ([]periodSummary, error)
+	EntryCapture(ctx context.Context, e timesheetEntry) (slot int, ok bool, err error)
 	urlAccessProblem() string
 	askURLAccess()
 }

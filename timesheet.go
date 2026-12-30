@@ -133,7 +133,7 @@ func (m *mainUI) timesheetRow(e timesheetEntry) {
 			}
 			return timesheetRow
 		})).
-		OnClick(func() { m.seek(int(e.Start.Sub(m.date.Peek()) / captureEvery)) }).
+		OnClick(func() { m.showEntry(e) }).
 		Children(func() {
 			ui.Row().Style(s.Gap(8)).Children(func() {
 				ui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.Grow(1), s.NoWrap(true))
@@ -149,6 +149,25 @@ func (m *mainUI) timesheetRow(e timesheetEntry) {
 				ui.Text(e.Activity).Style(s.FontSize(11), s.TextColor(s.Palette.TextMuted))
 			}
 		})
+}
+
+// showEntry shows the capture that best shows entry e, else its start.
+func (m *mainUI) showEntry(e timesheetEntry) {
+	date := m.date.Peek()
+	go func() {
+		slot, ok, err := m.srv.EntryCapture(context.Background(), e)
+		if err != nil {
+			logrus.Errorf("capture of entry: %v", err)
+		}
+		if !ok {
+			slot = int(e.Start.Sub(date) / captureEvery)
+		}
+		m.ctx.Post(func() {
+			if m.date.Peek().Equal(date) {
+				m.seek(slot)
+			}
+		})
+	}()
 }
 
 // loadTimesheet loads the entries of the day shown, off the main thread.
@@ -177,4 +196,71 @@ func (m *mainUI) periodWritten(start time.Time) {
 			m.loadTimesheet()
 		}
 	})
+}
+
+// entryCapture is a capture of an entry, as bestCapture weighs it.
+type entryCapture struct {
+	RowNum   int    `db:"row_num"`
+	App      string `db:"app"`
+	Title    string `db:"title"`
+	Location string `db:"location"`
+	// TextLen is how much text was read in it.
+	TextLen int `db:"text_len"`
+}
+
+// EntryCapture returns the slot of the capture that best shows what entry e
+// was: see bestCapture. ok is false where it has none.
+func (srv *server) EntryCapture(ctx context.Context, e timesheetEntry) (slot int, ok bool, err error) {
+	var caps []entryCapture
+	err = srv.db.SelectContext(ctx, &caps, `
+	SELECT c.row_num, COALESCE(c.app_name, '') AS app, COALESCE(c.window_title, '') AS title,
+		COALESCE(c.location, '') AS location, COALESCE(length(t.text), 0) AS text_len
+	FROM capture c
+	LEFT JOIN capture_text t ON t.fullpath = c.fullpath
+	WHERE c.fullpath <> '' AND c.dt >= ?1 AND c.dt < ?2
+	ORDER BY c.dt`, e.Start.Format(time.RFC3339), e.End.Format(time.RFC3339))
+	if err != nil {
+		return 0, false, fmt.Errorf("load captures of %s: %w", e.Start.Format(time.RFC3339), err)
+	}
+	i := bestCapture(caps, e, srv.settings.Get().Excluded)
+	if i < 0 {
+		return 0, false, nil
+	}
+	return caps[i].RowNum, true, nil
+}
+
+// bestCapture is the index of the capture of caps that best shows entry e,
+// -1 for none: the window in front longest, much more so if its title or
+// address names the entry's project or reference; between equals, the one
+// with the most text read, the fullest view of the work. Never one of an
+// app excluded.
+func bestCapture(caps []entryCapture, e timesheetEntry, excluded []string) int {
+	type window struct{ app, title string }
+	counts := map[window]int{}
+	for _, c := range caps {
+		counts[window{c.App, c.Title}]++
+	}
+	names := func(c entryCapture) bool {
+		for _, n := range []string{e.Project, e.Reference} {
+			n = strings.ToLower(n)
+			if n != "" && (strings.Contains(strings.ToLower(c.Title), n) || strings.Contains(strings.ToLower(c.Location), n)) {
+				return true
+			}
+		}
+		return false
+	}
+	best, bestScore := -1, 0
+	for i, c := range caps {
+		if slices.Contains(excluded, c.App) {
+			continue
+		}
+		score := counts[window{c.App, c.Title}]
+		if names(c) {
+			score += len(caps) // outweighs any window that does not
+		}
+		if best < 0 || score > bestScore || score == bestScore && c.TextLen > caps[best].TextLen {
+			best, bestScore = i, score
+		}
+	}
+	return best
 }

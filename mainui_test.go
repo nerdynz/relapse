@@ -34,6 +34,9 @@ func (f *fakeDays) LoadCaptureText(context.Context, string) ([]textLine, error) 
 func (f *fakeDays) LoadPeriodSummaries(context.Context, time.Time) ([]periodSummary, error) {
 	return nil, nil
 }
+func (f *fakeDays) EntryCapture(context.Context, timesheetEntry) (int, bool, error) {
+	return 0, false, nil
+}
 func (f *fakeDays) urlAccessProblem() string { return "" }
 func (f *fakeDays) askURLAccess()            {}
 
