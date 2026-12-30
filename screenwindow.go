@@ -3,11 +3,12 @@ package main
 import (
 	"image"
 
-	"github.com/kbinani/screenshot"
+	"github.com/egoist/mygo"
 )
 
 type ScreenWindow struct {
 	AppName    string             `json:"appName" db:"app_name"`
+	Title      string             `json:"title" db:"-"`
 	IsOnScreen bool               `json:"windowIsOnScreen" db:"-"`
 	Layer      int                `json:"layer" db:"-"`
 	Pid        int                `json:"pid" db:"-"`
@@ -34,42 +35,15 @@ func (swb ScreenWindowBounds) ToRectangle() image.Rectangle {
 	}
 }
 
-func getScreens() []image.Rectangle {
-	n := screenshot.NumActiveDisplays()
-	screens := make([]image.Rectangle, 0)
-	for i := 0; i < n; i++ {
-		screen := screenshot.GetDisplayBounds(i)
-		screens = append(screens, screen)
-	}
+// getScreens returns where the displays are on the desktop, in points, the
+// primary one first.
+func getScreens() []image.Rectangle { return displayRects(mygo.Screen.Displays()) }
 
+func displayRects(displays []mygo.Display) []image.Rectangle {
+	screens := make([]image.Rectangle, 0, len(displays))
+	for _, d := range displays {
+		b := d.Bounds
+		screens = append(screens, image.Rect(b.X, b.Y, b.X+b.Width, b.Y+b.Height))
+	}
 	return screens
-}
-
-func getScreenBounds() (minX int, minY int, maxX int, maxY int) {
-	n := screenshot.NumActiveDisplays()
-	minX, minY, maxX, maxY = 0, 0, 0, 0
-	for i := 0; i < n; i++ {
-		bounds := screenshot.GetDisplayBounds(i)
-		if i == 0 {
-			minX = bounds.Min.X
-			maxX = bounds.Max.X
-			minY = bounds.Min.Y
-			maxY = bounds.Max.Y
-			continue
-		}
-
-		if bounds.Min.X < minX {
-			minX = bounds.Min.X
-		}
-		if bounds.Max.X > maxX {
-			maxX = bounds.Max.X
-		}
-		if bounds.Min.Y < minY {
-			minY = bounds.Min.Y
-		}
-		if bounds.Max.Y > maxY {
-			maxY = bounds.Max.Y
-		}
-	}
-	return minX, minY, maxX, maxY
 }

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- macOS shows this when Relapse first asks a browser, from the button in Settings. -->
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Relapse reads the web address and title of the tab in front of the browsers you turn on in Settings, when it takes a capture, to describe your timesheet entries. It reads nothing else, never changes the browser, and the address stays on your Mac, without its query or fragment.</string>
+</dict>
+</plist>

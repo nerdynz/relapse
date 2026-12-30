@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.apple.application-identifier</key>
+	<string>W3X8RBU8U4.nz.co.nerdy.relapse</string>
+	<key>com.apple.developer.team-identifier</key>
+	<string>W3X8RBU8U4</string>
+
+	<!-- Required for the Mac App Store. Relapse has no network access, so
+	     there is no network entitlement: captures never leave the Mac. -->
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+
+	<!-- Sending Apple Events, which macOS asks the user to allow, per browser. -->
+	<key>com.apple.security.automation.apple-events</key>
+	<true/>
+
+	<!-- Only the browsers, by bundle ID, and only to read the address and title
+	     of the tab in front. See appstore/REVIEW_NOTES.md. The list is the one
+	     in modules/applescript/swift, and no other app is named. -->
+	<key>com.apple.security.temporary-exception.apple-events</key>
+	<array>
+		<string>com.apple.Safari</string>
+		<string>com.apple.SafariTechnologyPreview</string>
+		<string>com.google.Chrome</string>
+		<string>com.google.Chrome.beta</string>
+		<string>com.google.Chrome.canary</string>
+		<string>com.google.Chrome.dev</string>
+		<string>org.chromium.Chromium</string>
+		<string>com.brave.Browser</string>
+		<string>com.brave.Browser.beta</string>
+		<string>com.brave.Browser.nightly</string>
+		<string>com.microsoft.edgemac</string>
+		<string>com.microsoft.edgemac.Beta</string>
+		<string>com.microsoft.edgemac.Dev</string>
+		<string>com.microsoft.edgemac.Canary</string>
+		<string>com.vivaldi.Vivaldi</string>
+		<string>com.vivaldi.Vivaldi.snapshot</string>
+		<string>com.operasoftware.Opera</string>
+		<string>com.operasoftware.OperaGX</string>
+		<string>com.operasoftware.OperaDeveloper</string>
+		<string>company.thebrowser.Browser</string>
+		<string>com.pauldavis.crest</string>
+	</array>
+</dict>
+</plist>

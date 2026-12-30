@@ -27,7 +27,7 @@ type ImageRenderer struct {
 func NewImageRenderer(img *image.RGBA) *ImageRenderer {
 	return &ImageRenderer{
 		img:   img,
-		color: color.RGBA{128, 139, 151, 200},
+		color: color.RGBA{255, 20, 147, 255}, // bright pink, opaque: nothing under it shows
 		font:  nil,
 	}
 }

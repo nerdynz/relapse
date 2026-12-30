@@ -1,101 +1,83 @@
 package main
 
 import (
-	"encoding/json"
+	"context"
+	"errors"
 	"fmt"
 	"image"
-	"io/fs"
 	"math"
 	"os"
 	"path/filepath"
 
-	"github.com/chai2010/webp"
-	"github.com/kbinani/screenshot"
-	_ "github.com/mattn/go-sqlite3"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/screencapture"
+	"github.com/gen2brain/webp"
 	"github.com/nfnt/resize"
-	"github.com/sirupsen/logrus"
+	"golang.org/x/image/draw"
 )
 
-var IS_DUMP = true
+type ScreenCapturer struct{}
 
-type ScreenCapturer struct {
-	binPath string
+// CaptureImage takes every display, with ScreenCaptureKit, and lays them
+// out as the desktop has them, at scale pixels a point: the largest scale
+// factor of the displays, so that a Retina display keeps its pixels. It
+// returns the image, the displays' places in it before the shift to 0,0 (see
+// GlimpsePool), and the scale, which window bounds, in points, take to fall
+// on what they cover.
+func (cap *ScreenCapturer) CaptureImage(ctx context.Context) (*image.RGBA, []image.Rectangle, int, error) {
+	displays := mygo.Screen.Displays()
+	if len(displays) == 0 {
+		return nil, nil, 0, errors.New("no displays")
+	}
+	scale := 1
+	for _, d := range displays {
+		scale = max(scale, int(math.Ceil(d.ScaleFactor)))
+	}
+	screens := displayRects(displays)
+	for i, r := range screens {
+		screens[i] = image.Rect(r.Min.X*scale, r.Min.Y*scale, r.Max.X*scale, r.Max.Y*scale)
+	}
+	desktop := screens[0]
+	for _, r := range screens[1:] {
+		desktop = desktop.Union(r)
+	}
+	canvas := image.NewRGBA(image.Rect(0, 0, desktop.Dx(), desktop.Dy()))
+	for i, d := range displays {
+		img, err := screencapture.Capture(ctx, screencapture.DisplaySource(d.ID), screencapture.Options{})
+		if err != nil {
+			return nil, nil, 0, fmt.Errorf("capture display %d: %w", d.ID, err)
+		}
+		at := screens[i].Sub(desktop.Min)
+		if img.Bounds().Size() == at.Size() {
+			draw.Draw(canvas, at, img, img.Bounds().Min, draw.Src)
+		} else {
+			draw.ApproxBiLinear.Scale(canvas, at, img, img.Bounds(), draw.Src, nil)
+		}
+	}
+	return canvas, screens, scale, nil
 }
 
-func (cap *ScreenCapturer) CaptureImage() (*image.RGBA, error) {
-	minX, minY, maxX, maxY := getScreenBounds()
-	bounds := image.Rectangle{
-		Min: image.Point{
-			X: minX,
-			Y: minY,
-		},
-		Max: image.Point{
-			X: maxX,
-			Y: maxY,
-		},
-	}
-
-	img, err := screenshot.CaptureRect(bounds)
+// GetScreenInfo lists the windows on the screen, those in front first: a
+// window's Layer grows with how far back it is.
+func (cap *ScreenCapturer) GetScreenInfo(ctx context.Context) ([]*ScreenWindow, error) {
+	wins, err := screencapture.Windows(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return img, nil
-}
-
-func (cap *ScreenCapturer) GetScreenInfo() ([]*ScreenWindow, error) {
-	return grabScreenInfo()
-}
-
-func (cap *ScreenCapturer) LoadDump(dumpFilePath string) (string, []image.Rectangle, []*ScreenWindow, error) {
-	b, err := os.ReadFile(dumpFilePath)
-	if err != nil {
-		logrus.Error("LoadDump read")
-		return "", nil, nil, err
+	out := make([]*ScreenWindow, 0, len(wins))
+	for i, w := range wins {
+		if w.App == "" || w.Bounds.Width <= 0 || w.Bounds.Height <= 0 {
+			continue
+		}
+		out = append(out, &ScreenWindow{
+			AppName:    w.App,
+			Title:      w.Title,
+			IsOnScreen: true,
+			Layer:      (i + 1) * 10,
+			Bounds:     ScreenWindowBounds{X: w.Bounds.X, Y: w.Bounds.Y, Width: w.Bounds.Width, Height: w.Bounds.Height},
+		})
 	}
-	fd := &FullDump{}
-	err = json.Unmarshal(b, fd)
-	if err != nil {
-		logrus.Error("LoadDump read")
-		return "", nil, nil, err
-	}
-
-	sws, err := cap.extractScreenWindow([]byte(fd.ScreenWindowsRaw))
-	if err != nil {
-		logrus.Error("LoadDump extractScreenWindowDump")
-		return "", nil, nil, err
-	}
-	// screens := make([]image.Rectangle, 0)
-	// for _, sw := range sws {
-	// 	screens = append(screens, sw.Bounds.ToRectangle())
-	// }
-
-	return fd.ImagePath, fd.Screens, sws, nil
-}
-
-func (cap *ScreenCapturer) SaveDump(dumpFilePath string, imagePath string, screens []image.Rectangle, rejections []string) error {
-	d, err := json.Marshal(&FullDump{
-		ImagePath: imagePath,
-		Screens:   screens,
-	})
-	if err != nil {
-		logrus.Errorf("SaveDump json %v", err)
-		return err
-	}
-	err = os.WriteFile(dumpFilePath, d, fs.ModePerm)
-	if err != nil {
-		logrus.Errorf("SaveDump write %v", err)
-		return err
-	}
-	logrus.Info("y ->", dumpFilePath)
-	return nil
-}
-
-func (cap *ScreenCapturer) extractScreenWindow(raw []byte) ([]*ScreenWindow, error) {
-	windows := make([]*ScreenWindow, 0)
-	if err := json.Unmarshal(raw, &windows); err != nil {
-		return nil, err
-	}
-	return windows, nil
+	return out, nil
 }
 
 func (cap *ScreenCapturer) ImageFromWebp(imgPath string) (image.Image, error) {
@@ -112,10 +94,45 @@ func (cap *ScreenCapturer) ImageFromWebp(imgPath string) (image.Image, error) {
 	return wbp, nil
 }
 
-func (cap *ScreenCapturer) SaveWebp(fullpath string, filename string, img *image.RGBA) (string, error) {
-	fullFilePath := filepath.Join(fullpath, "/", filename)
-	err := os.MkdirAll(fullpath, os.ModePerm)
-	if err != nil {
+const (
+	// savedScale is the size captures are saved at, to the screen's pixels.
+	savedScale  = 0.6
+	webpQuality = 60
+)
+
+// shrink scales img to the size captures are saved at.
+func shrink(img *image.RGBA) image.Image {
+	width := math.Round(float64(img.Bounds().Dx()) * savedScale)
+	return resize.Resize(uint(width), 0, img, resize.Lanczos3)
+}
+
+// sameScreen reports whether a and b show the same screen, but for a change as
+// small as the menu bar clock's: up to one pixel in 10,000.
+func sameScreen(a, b image.Image) bool {
+	x, ok := a.(*image.RGBA)
+	y, ok2 := b.(*image.RGBA)
+	if !ok || !ok2 || x.Rect != y.Rect || len(x.Pix) != len(y.Pix) {
+		return false
+	}
+	const tolerance = 12 // a channel's difference too faint to count
+	allowed := len(x.Pix) / 4 / 10000
+	for i := 0; i+3 < len(x.Pix); i += 4 {
+		for c := i; c < i+3; c++ {
+			if d := int(x.Pix[c]) - int(y.Pix[c]); d > tolerance || d < -tolerance {
+				if allowed--; allowed < 0 {
+					return false
+				}
+				break
+			}
+		}
+	}
+	return true
+}
+
+// SaveWebp writes img, already shrunk, to filename in the folder fullpath.
+func (cap *ScreenCapturer) SaveWebp(fullpath string, filename string, img image.Image) (string, error) {
+	fullFilePath := filepath.Join(fullpath, filename)
+	if err := os.MkdirAll(fullpath, os.ModePerm); err != nil {
 		return "", err
 	}
 	file, err := os.Create(fullFilePath)
@@ -123,13 +140,7 @@ func (cap *ScreenCapturer) SaveWebp(fullpath string, filename string, img *image
 		return "", err
 	}
 	defer file.Close()
-	// Encode lossless webp
-
-	imageWidth := math.Abs(float64(img.Bounds().Min.X)) + math.Abs(float64(img.Bounds().Max.X))
-	resizedWidth := math.Round(imageWidth * 0.60) // RESIZING breaks all glimpse logic on dumps
-	newImage := resize.Resize(uint(resizedWidth), 0, img, resize.Lanczos3)
-	err = webp.Encode(file, newImage, &webp.Options{Lossless: false, Quality: 60, Exact: false})
-	if err != nil {
+	if err := webp.Encode(file, img, webp.Options{Quality: webpQuality}); err != nil {
 		return "", err
 	}
 	return fullFilePath, nil

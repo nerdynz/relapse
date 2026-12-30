@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Hardened runtime: sending Apple Events at all. -->
+	<key>com.apple.security.automation.apple-events</key>
+	<true/>
+	<!-- App Sandbox: the only apps Relapse sends Apple Events to, the browsers
+	     it knows (Applescript.swift). App Review asks why: to read the address
+	     of the tab in front, for the user's timesheet, once they turn it on. -->
+	<key>com.apple.security.temporary-exception.apple-events</key>
+	<array>
+		<string>com.apple.Safari</string>
+		<string>com.apple.SafariTechnologyPreview</string>
+		<string>com.google.Chrome</string>
+		<string>com.google.Chrome.beta</string>
+		<string>com.google.Chrome.canary</string>
+		<string>com.brave.Browser</string>
+		<string>com.microsoft.edgemac</string>
+		<string>com.vivaldi.Vivaldi</string>
+		<string>company.thebrowser.Browser</string>
+		<string>com.pauldavis.crest</string>
+	</array>
+</dict>
+</plist>

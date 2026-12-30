@@ -1,0 +1,13 @@
+{
+  "name": "Relapse",
+  "identifier": "nz.co.nerdy.relapse",
+  "version": "8.0.0",
+  "icon": "assets/appicon.png",
+  "out": "dist",
+  "linux": { "webview": false },
+  "macos": {
+    "infoPlist": {
+      "NSScreenCaptureUsageDescription": "Relapse takes a screenshot every 30 seconds so you can scroll back through your day. Captures never leave your Mac."
+    }
+  }
+}

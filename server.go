@@ -1,455 +1,183 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"database/sql"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
-	"image/png"
-	"io/fs"
-	"io/ioutil"
-	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/adrg/xdg"
-	"github.com/chai2010/webp"
 	"github.com/jmoiron/sqlx"
-	_ "github.com/mattn/go-sqlite3"
-	"github.com/nerdynz/relapse/proto"
-	"github.com/progrium/macdriver/macos/coreimage"
-	"github.com/progrium/macdriver/macos/vision"
-	"github.com/progrium/macdriver/objc"
+	"github.com/nerdynz/relapse/modules/apple"
+	"github.com/nerdynz/relapse/modules/applescript"
 	"github.com/sirupsen/logrus"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
+	_ "modernc.org/sqlite"
 )
 
+// Capture is one 30-second slot of a day: a screenshot, or none (IsReal
+// false) where nothing was captured.
+type Capture struct {
+	RowNum           int
+	AppName          string
+	Filepath         string
+	Fullpath         string
+	CaptureSizeBytes int64
+	Dt               string // RFC 3339
+	Bod              string // RFC 3339, midnight of its day
+	IsReal           bool
+}
+
+// CapturedDay is a day's slots, one every 30 seconds from midnight.
+type CapturedDay struct {
+	Bod      string
+	Captures []*Capture
+}
+
+// CapturedMinutes is the time captured in the day: two captures a minute.
+func (d *CapturedDay) CapturedMinutes() int {
+	n := 0
+	for _, c := range d.Captures {
+		if c.IsReal {
+			n++
+		}
+	}
+	return n / 2
+}
+
 type server struct {
-	capturePath      string
-	userDataPath     string
-	settingsFilePath string
-	db               *sqlx.DB
-	settings         *proto.Settings
-	capturer         *ScreenCapturer
+	capturePath string
+	db          *sqlx.DB
+	settings    *settingsStore
+	capturer    *ScreenCapturer
+
+	// lastImage is the capture last written, to lastPath: captures the screen
+	// has not changed since share its file.
+	lastImage image.Image
+	lastPath  string
+
+	// focus tells the page or file the window in front shows; nil where
+	// Relapse cannot ask. summaryWake wakes writeSummaries, which is told of each
+	// summary written by onSummary.
+	focus apple.Focus
+	model apple.Model
+	// browsers asks the browsers macOS allows for the tab in front,
+	// with AppleScript; nil where Relapse cannot.
+	browsers    *browserAccess
+	summaryWake chan struct{}
+	onSummary   func(fullpath string)
 }
 
 func NewCaptureServer(db *sqlx.DB) *server {
-	configFilePath, err := xdg.ConfigFile("relapse/relapse-settings.json")
+	settingsPath, err := xdg.ConfigFile("relapse/relapse-settings.json")
 	if err != nil {
-		log.Fatal(err)
+		logrus.Fatal(err)
 	}
-	userDataPath := strings.TrimRight(configFilePath, "relapse-settings.json")
+	dataPath := filepath.Dir(settingsPath) + string(filepath.Separator)
+	srv := &server{
+		db:          db,
+		capturePath: dataPath,
+		capturer:    &ScreenCapturer{},
+		settings:    loadSettings(settingsPath),
+		summaryWake: make(chan struct{}, 1),
+	}
+	if f, err := apple.NewFocus(); err == nil {
+		srv.focus = f
+	} else {
+		logrus.Infof("no window locations: %v", err)
+	}
+	if b, err := applescript.NewBrowsers(); err == nil {
+		srv.browsers = &browserAccess{browsers: b}
+	} else {
+		logrus.Infof("no browser addresses: %v", err)
+	}
+	if m, err := apple.NewModel(); err == nil {
+		srv.model = m
+		go srv.writeSummaries(m, srv.summaryWake)
+	} else {
+		logrus.Infof("no summaries: %v", err)
+	}
+	return srv
+}
 
-	// binPath := "./"
-	// if _, err := os.Stat("screeninfo"); err == nil {
-	// 	logrus.Info("screeninfo binary exists in the current directory")
-	// } else {
-	// 	s, err := osext.ExecutableFolder()
-	// 	if err != nil {
-	// 		logrus.Error("err", err)
-	// 	}
-	// 	binPath = s
-	// }
-
-	// logrus.Info("binPath => ", binPath)
-	return &server{
-		db:           db,
-		capturePath:  userDataPath,
-		userDataPath: userDataPath,
-		capturer:     &ScreenCapturer{
-			// binPath: binPath,
-		},
-		settingsFilePath: userDataPath + "relapse-settings.json",
+// updateSettings changes the settings and saves them.
+func (srv *server) updateSettings(change func(*Settings)) {
+	if srv.settings.Update(change) {
+		srv.wakeSummaries()
 	}
 }
 
-func (srv *server) GetSettings(ctx context.Context, req *proto.SettingsPlusOptionsRequest) (*proto.SettingsPlusOptions, error) {
-	settings, err := srv.settingsFromFile()
-	if err != nil {
-		return nil, err
-	}
-	options := &proto.SettingsOptions{}
-
-	tx, err := srv.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "Failed to begin sql tx %v", err)
-	}
-	defer tx.Commit()
-
-	appInfos := make([]*proto.ApplicationInfo, 0)
-	rows, err := tx.Query(`
-	select app_name from app
-	group by app_name
-	`)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "Failed to select rows %v", err)
-	}
-
-	for rows.Next() {
-		record := &proto.ApplicationInfo{}
-		err := rows.Scan(&record.AppName)
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "Failed to convert to *Capture %v", err)
+// capturedApps is every app seen in a capture, and every app turned off, for
+// Settings to list: sorted, without case.
+func (srv *server) capturedApps() ([]string, error) {
+	apps := []string{}
+	err := srv.db.Select(&apps, `SELECT app_name FROM app GROUP BY app_name`)
+	for _, app := range srv.settings.Get().Excluded {
+		if !slices.Contains(apps, app) {
+			apps = append(apps, app)
 		}
-		appInfos = append(appInfos, record)
 	}
-
-	options.CapturedApplications = appInfos
-	return &proto.SettingsPlusOptions{
-		Settings:        settings,
-		SettingsOptions: options,
-	}, nil
+	slices.SortFunc(apps, func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
+	return apps, err
 }
 
-func (srv *server) LoadDaySummaries(ctx context.Context, req *proto.DaySummariesRequest) (*proto.DaySummaries, error) {
-	tx, err := srv.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "Failed to begin sql tx %v", err)
-	}
-	defer tx.Commit()
-
-	summaries := make([]*proto.CaptureDaySummary, 0)
-	query := `
-	with summary_by_day as (
-		select bod, count(*) as total_captures_count, 
-		sum(capture_size_bytes) as total_capture_size_bytes 
-		from capture
-		where bod >= :1 and bod <= :2
-		group by bod
-	)
-	select *, (total_captures_count / 2) as total_captured_minutes from summary_by_day
-	`
-	rows, err := tx.Query(query, req.BodFrom, req.BodTo)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "Failed to select rows %v", err)
-	}
-
-	for rows.Next() {
-		record := &proto.CaptureDaySummary{}
-		err := rows.Scan(&record.Bod, &record.TotalCapturedMinutes, &record.TotalCapturesCount, &record.TotalCaptureSizeBytes)
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "Failed to convert to *CaptureDaySummary %v", err)
-		}
-		summaries = append(summaries, record)
-	}
-	return &proto.DaySummaries{
-		DaySummaries: summaries,
-	}, nil
-}
-
-func (srv *server) SetSettings(ctx context.Context, settings *proto.Settings) (*proto.Settings, error) {
-	err := srv.settingsToFile(settings)
-	if err != nil {
-		return nil, err
-	}
-	srv.settings = settings
-	return settings, err
-}
-
-func (srv *server) DeleteCapturesForDay(ctx context.Context, req *proto.DeleteCapturesForDayRequest) (*proto.DeleteCapturesForDayResponse, error) {
-	// retainForXDays := srv.CurrentSettings().RetainForXDays
-	// daysAgo := time.Duration(retainForXDays*-1) * (time.Hour * 24)
-	// timeAgo := Bod(time.Now().Add(daysAgo))
-	// caps, err := srv.GetCapturesForADayFromDB(context.Background(), timeAgo.Unix())
-	// if err != nil {
-	// 	logrus.Error(err)
-	// }
-
-	capturePath := srv.capturePath
-	resp := &proto.DeleteCapturesForDayResponse{
-		CaptureDayTimeSeconds: req.CaptureDayTimeSeconds,
-		Deletions:             make([]string, 0),
-	}
-
+// LoadCapturedDay returns the slots of the day starting at bod.
+func (srv *server) LoadCapturedDay(bod time.Time) (*CapturedDay, error) {
+	day := bod.Format(time.RFC3339)
 	rows, err := srv.db.Query(`
-select replace( fullpath, ('/' || filepath), '' ) as folder_path from capture
-where 1=1
-and is_purged = FALSE
-and capture_day_time_seconds = :1
-group by folder_path
-		`, req.CaptureDayTimeSeconds)
-
+	SELECT row_num, COALESCE(app_name, ''), COALESCE(filepath, ''), COALESCE(fullpath, ''),
+		dt, bod, COALESCE(capture_size_bytes, -1), (fullpath IS NOT NULL)
+	FROM capture WHERE bod = ?1 ORDER BY dt DESC`, day)
 	if err != nil {
-		if sql.ErrNoRows == err {
-			return resp, nil
-		}
-		return nil, fmt.Errorf("folder_path query failed %v", err)
+		return nil, fmt.Errorf("load captures: %w", err)
 	}
+	defer rows.Close()
 
-	var rowErr error
-	for rows.Next() {
-		deletePath := ""
-		rowErr = rows.Scan(&deletePath)
-		if err != nil {
-			logrus.Errorf("DB trans begin failed: %v", err)
-			continue
-		}
-
-		logrus.Info("deleting from path", capturePath, deletePath)
-		if deletePath != "" {
-			_, rowErr = os.Stat(capturePath + "" + deletePath)
-			if os.IsNotExist(err) {
-				logrus.Errorf("RemoveAll failed %v", err)
-				continue
-			}
-
-			rowErr = os.RemoveAll(capturePath + "" + deletePath)
-			if err != nil {
-				logrus.Errorf("RemoveAll failed  %v", err)
-				continue
-			}
-		}
-		resp.Deletions = append(resp.Deletions, deletePath)
-	}
-
-	if rowErr == nil {
-		tx, err := srv.db.Beginx()
-		if err != nil {
-			return nil, fmt.Errorf("DB trans begin failed: %v", err)
-		}
-		_, err = tx.Exec("update capture set is_purged = TRUE where capture_day_time_seconds = :1", req.CaptureDayTimeSeconds)
-		if err != nil {
-			return nil, fmt.Errorf("capture purge flag update failed : %v", err)
-		}
-		err = tx.Commit()
-		if err != nil {
-			return nil, fmt.Errorf("DB trans commit failed: %v", err)
-		}
-	}
-	return resp, nil
-}
-
-func (srv *server) LoadCaptureOcr(ctx context.Context, req *proto.DateRequest) (*proto.OcrFull, error) {
-	dt, err := time.Parse(time.RFC3339, req.Dt)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "Failed time.Parse %v", err)
-	}
-
-	tx, err := srv.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "Failed to begin sql tx %v", err)
-	}
-	defer tx.Commit()
-
-	sql := `
-	select 
-	row_num,
-	COALESCE(app_name, '') AS app_name,
-	COALESCE(filepath, '') AS filepath,
-	COALESCE(fullpath, '') AS fullpath,
-	dt,
-	bod,
-	COALESCE(capture_size_bytes, - 1) AS capture_size_bytes,
-	(capture.fullpath is not null) as is_real
-	from capture
-	WHERE capture.dt = :1
-	order by dt desc
-	limit 1;
-	`
-
-	capture := &proto.Capture{}
-	rows, err := tx.QueryContext(ctx, sql, dt.Format(time.RFC3339))
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "Failed to select rows %v", err)
+	caps := make([]*Capture, 86400/30+1)
+	for i := range caps {
+		caps[i] = &Capture{RowNum: i, Bod: day, Dt: bod.Add(time.Duration(i) * captureEvery).Format(time.RFC3339)}
 	}
 	for rows.Next() {
-		err := rows.Scan(&capture.RowNum, &capture.AppName, &capture.Filepath, &capture.Fullpath, &capture.Dt, &capture.Bod, &capture.CaptureSizeBytes, &capture.IsReal)
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "Failed to convert to *Capture %v", err)
+		c := &Capture{}
+		if err := rows.Scan(&c.RowNum, &c.AppName, &c.Filepath, &c.Fullpath, &c.Dt, &c.Bod, &c.CaptureSizeBytes, &c.IsReal); err != nil {
+			return nil, fmt.Errorf("read capture: %w", err)
+		}
+		if c.RowNum >= 0 && c.RowNum < len(caps) {
+			caps[c.RowNum] = c
 		}
 	}
-
-	ocrFull := &proto.OcrFull{
-		Meta: make([]*proto.OcrMeta, 0),
-	}
-
-	if capture.IsReal {
-		objc.WithAutoreleasePool(func() {
-			// filePath := "./20231128_122700.webp"
-			// filePath := "./bla.png"
-			file, err := os.Open(capture.Fullpath)
-			if err != nil {
-				log.Fatal(err)
-			}
-			defer file.Close()
-			// Decode the WebP image
-			img, err := webp.Decode(file)
-			// img, err := png.Decode(file)
-			if err != nil {
-				log.Fatal(err)
-			}
-
-			var buf bytes.Buffer
-			err = png.Encode(&buf, img)
-			if err != nil {
-				logrus.Fatal("bla 1")
-			}
-
-			req := vision.NewRecognizeTextRequest()
-			req.SetRecognitionLevel(vision.RequestTextRecognitionLevelAccurate)
-
-			cimg := coreimage.NewImage().InitWithData(buf.Bytes())
-
-			strB := strings.Builder{}
-
-			handler := vision.NewImageRequestHandler()
-			handler.InitWithCIImageOptions(cimg, nil)
-			if success := handler.PerformRequestsError([]vision.IRequest{req}, nil); success {
-				for _, res := range req.Results() {
-					obs := vision.RecognizedTextObservationFrom(res.Ptr())
-					c := obs.TopCandidates(1)
-					for _, txt := range c {
-						strB.WriteString(txt.String())
-						strB.WriteRune('\n')
-
-						imgWidth := cimg.Extent().Size.Width
-						imgHeight := cimg.Extent().Size.Height
-						height := obs.BoundingBox().Size.Height * imgHeight
-						width := obs.BoundingBox().Size.Width * imgWidth
-						x := obs.BoundingBox().Origin.X * imgWidth
-						// y := xxx.BoundingBox().Origin.Y * imgHeight
-						y := imgHeight*(1-obs.BoundingBox().Origin.Y) - height
-
-						meta := &proto.OcrMeta{
-							X:          x,
-							Y:          y,
-							Height:     height,
-							Width:      width,
-							Confidence: float64(txt.Confidence()),
-							Text:       txt.String(),
-						}
-						ocrFull.Meta = append(ocrFull.Meta, meta)
-					}
-					// w, h = bbox.size.width, bbox.size.height
-					// x, y = bbox.origin.x, bbox.origin.y
-				}
-				// res.append((result.text(), result.confidence(), [x, y, w, h]))
-			}
-			ocrFull.FullText = strB.String()
-		})
-	}
-
-	return ocrFull, nil
+	return &CapturedDay{Bod: day, Captures: caps}, rows.Err()
 }
 
-func (srv *server) LoadCapturedDay(ctx context.Context, req *proto.DateRequest) (*proto.CapturedDay, error) {
-	dt, err := time.Parse(time.RFC3339, req.Dt)
+func (srv *server) CaptureScreens() (*Capture, error) {
+	ctx := context.Background()
+	screenWindows, err := srv.capturer.GetScreenInfo(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("list windows: %w", err)
 	}
-	tx, err := srv.db.BeginTxx(ctx, nil)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "Failed to begin sql tx %v", err)
-	}
-	defer tx.Commit()
-
-	sql := `
-	select 
-	row_num,
-	COALESCE(app_name, '') AS app_name,
-	COALESCE(filepath, '') AS filepath,
-	COALESCE(fullpath, '') AS fullpath,
-	dt,
-	bod,
-	COALESCE(capture_size_bytes, - 1) AS capture_size_bytes,
-	(capture.fullpath is not null) as is_real
-	from capture
-	WHERE capture.bod = :1
-	order by dt desc;
-	`
-
-	captures := make([]*proto.Capture, 0)
-	rows, err := tx.QueryContext(ctx, sql, dt.Format(time.RFC3339))
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "Failed to select rows %v", err)
-	}
-
-	dtF := dt.Format(time.RFC3339)
-	caps := make([]*proto.Capture, 0)
-	for i := 0; i <= 86400/30; i++ { // 30 second increments
-		// fmt.Println(i)
-		record := &proto.Capture{}
-		record.Bod = dtF
-		record.Dt = dt.Add(time.Duration(i) * 30 * time.Second).Format(time.RFC3339)
-		record.IsReal = false
-		caps = append(caps, record)
-	}
-
-	totalRowCount := 0
-	actualRowCount := 0
-	for rows.Next() {
-		record := &proto.Capture{}
-		record.IsReal = true
-		err := rows.Scan(&record.RowNum, &record.AppName, &record.Filepath, &record.Fullpath, &record.Dt, &record.Bod, &record.CaptureSizeBytes, &record.IsReal)
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "Failed to convert to *Capture %v", err)
-		}
-		if len(record.Filepath) > 0 {
-			actualRowCount++
-		}
-		totalRowCount++
-		captures = append(captures, record)
-		caps[int(record.RowNum)] = record
-	}
-
-	sum, err := srv.LoadDaySummaries(ctx, &proto.DaySummariesRequest{
-		BodFrom: dt.Format(time.RFC3339),
-		BodTo:   dt.Format(time.RFC3339),
-	})
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "Failed srv.getDaySummary %v", err)
-	}
-	if len(sum.DaySummaries) != 1 {
-		return nil, status.Errorf(codes.Internal, "Failed srv.getDaySummary %v incorrect amount of days", err)
-	}
-
-	return &proto.CapturedDay{
-		Bod:      dt.Format(time.RFC3339),
-		Captures: caps,
-		Summary:  sum.DaySummaries[0],
-	}, nil
-}
-
-type FullDump struct {
-	ImagePath        string            `json:"imagePath"`
-	ScreenWindowsRaw string            `json:"screenWindowsRaw"`
-	Screens          []image.Rectangle `json:"screens"`
-}
-
-func (srv *server) CaptureScreens() (*proto.Capture, error) {
-	if _, err := srv.CurrentSettings(); err != nil {
-		return nil, err
-	}
-	screenWindows, err := srv.capturer.GetScreenInfo()
-	if err != nil { // ignore this err
-		dir, _ := os.Getwd()
-		ex, innerErr := os.Executable()
-		if innerErr != nil {
-			return nil, fmt.Errorf("Capture window title inner err os.Executable: %v [dir %s]", err, dir)
-		}
-		exPath := filepath.Dir(ex)
-		return nil, fmt.Errorf("Capture window title failed: %v [dir %s][exPath %s]", err, dir, exPath)
-	}
-	if len(screenWindows) == 0 { // ignore this err
-		return nil, fmt.Errorf("No screen info captured: %v", err)
+	if len(screenWindows) == 0 {
+		return nil, errors.New("no windows on the screen")
 	}
 	screenWindow := screenWindows[0]
 
-	screens := getScreens()
-
-	img, err := srv.capturer.CaptureImage()
+	img, screens, scale, err := srv.capturer.CaptureImage(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("Capture image failed: %v", err)
+		return nil, fmt.Errorf("capture image: %w", err)
 	}
 
 	// manage rejections
 	gp := NewGlimpsePool(img, screens)
+	if err := gp.SetDebugColor(srv.settings.Get().CoverColor()); err != nil {
+		logrus.Error("exclusion color: ", err)
+	}
+	// A page on an excluded site covers its window, labelled by the site:
+	// the window in front, or a browser window behind it.
+	sites := srv.excludedWindows(screenWindows)
 	for _, sw := range screenWindows {
 		str := strconv.Itoa(int(sw.Layer))
 		str = str + "00"
@@ -457,36 +185,34 @@ func (srv *server) CaptureScreens() (*proto.Capture, error) {
 		if err != nil {
 			return nil, err
 		}
-		gp.AddFromRect(sw.AppName, layer, sw.Bounds.ToRectangle())
+		r := sw.Bounds.ToRectangle()
+		label := sw.AppName
+		if site, ok := sites[sw]; ok {
+			label = site
+		}
+		gp.AddFromRect(label, layer, image.Rect(r.Min.X*scale, r.Min.Y*scale, r.Max.X*scale, r.Max.Y*scale))
 	}
 
-	gp.GreyOutFromLabels(srv.settings.Rejections)
+	grey := srv.settings.Get().Excluded
+	for _, site := range sites {
+		grey = append(grey, site)
+	}
+	gp.GreyOutFromLabels(grey)
 
-	filepath, fullpath, captureTime, err := srv.saveImage(img)
+	filepath, fullpath, captureTime, size, err := srv.saveImage(img, screens)
 	if err != nil {
 		return nil, fmt.Errorf("Save image failed: %v", err)
 	}
 
-	// if srv.settings.IsDumping {
-	// 	srv.capturer.SaveDump(strings.Replace(fullpath, "webp", "json", 1), fullpath, out, screens, srv.settings.Rejections)
-	// }
-
-	stat, err := os.Stat(fullpath)
-	if err != nil {
-		return nil, err
-	}
-	// srv.saveImage(capturePath string, captureTime time.Time, img *image.RGBA, bounds image.Rectangle)
 	bod := bod(time.Now())
-	logrus.Info("ct", captureTime.Unix(), " bod", bod.Unix())
-
-	capture := &proto.Capture{
+	capture := &Capture{
 		AppName:          screenWindow.AppName,
-		RowNum:           int32((captureTime.Unix() - bod.Unix()) / 30),
+		RowNum:           int((captureTime.Unix() - bod.Unix()) / 30),
 		Filepath:         filepath,
 		Fullpath:         fullpath,
 		Dt:               captureTime.Format(time.RFC3339),
 		Bod:              bod.Format(time.RFC3339),
-		CaptureSizeBytes: int32(stat.Size()),
+		CaptureSizeBytes: size,
 	}
 
 	tx, err := srv.db.Beginx()
@@ -501,7 +227,10 @@ func (srv *server) CaptureScreens() (*proto.Capture, error) {
 		}
 	}
 
-	_, err = tx.NamedExec("INSERT INTO capture (row_num, app_name, filepath, fullpath, dt, bod, capture_size_bytes) VALUES (:row_num,:app_name,:filepath, :fullpath, :dt, :bod, :capture_size_bytes) ON CONFLICT (row_num,dt) do NOTHING", capture)
+	title, location := srv.frontWindow(screenWindow)
+	_, err = tx.Exec(`INSERT INTO capture (row_num, app_name, filepath, fullpath, dt, bod, capture_size_bytes, window_title, location)
+		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT (row_num, dt) DO NOTHING`,
+		capture.RowNum, capture.AppName, capture.Filepath, capture.Fullpath, capture.Dt, capture.Bod, capture.CaptureSizeBytes, title, location)
 	if err != nil {
 		logrus.Errorf("Capture db insert failed: %v", err)
 		return nil, fmt.Errorf("Capture db insert failed : %v", err)
@@ -510,88 +239,109 @@ func (srv *server) CaptureScreens() (*proto.Capture, error) {
 	if err != nil {
 		return nil, fmt.Errorf("DB trans commit failed: %v", err)
 	}
-	logrus.Infof("CaptureDayTimeSeconds_" + capture.Dt)
+	srv.wakeSummaries()
 
 	return capture, nil
 }
 
-func (srv *server) saveImage(img *image.RGBA) (string, string, time.Time, error) {
+// saveImage reads the text in img, whose displays are at screens, then shrinks,
+// compresses and saves it. Apps turned off in Settings must be greyed out of
+// img already, so that their text is never kept. It returns the name and path of its file, its time, and
+// the bytes it added: none when the screen is as it was, and the capture shares
+// the file of the one before.
+func (srv *server) saveImage(img *image.RGBA, screens []image.Rectangle) (string, string, time.Time, int64, error) {
 	now := time.Now()
 	seconds := 0
 	if now.Second() > 30 {
 		seconds = 30
 	}
-
-	localLoc, err := time.LoadLocation("Local")
-	if err != nil {
-		return "", "", time.Time{}, err
-	}
-
-	captureTime := time.Date(now.Year(), now.Month(), now.Day(), now.Hour(), now.Minute(), seconds, 0, localLoc)
-	fullpath := filepath.Join(srv.capturePath, "/"+captureTime.Format("2006_Jan_02")+"/")
-	fileName := fmt.Sprintf("%s.webp", captureTime.Format("20060102_150405"))
-
+	captureTime := time.Date(now.Year(), now.Month(), now.Day(), now.Hour(), now.Minute(), seconds, 0, time.Local)
+	folder := filepath.Join(srv.capturePath, captureTime.Format("2006_Jan_02"))
+	fileName := captureTime.Format("20060102_150405") + ".webp"
 	logrus.Infof("Capturing at %s", captureTime.Format("Mon Jan 2 2006 15:04:05 -0700 MST "))
-	fullPathIncFile, err := srv.capturer.SaveWebp(fullpath, fileName, img)
-	if err != nil {
-		return fileName, fullPathIncFile, captureTime, err
+
+	small := shrink(img)
+	// Only within a day: a day's files are deleted with it.
+	if srv.lastImage != nil && filepath.Dir(srv.lastPath) == folder && sameScreen(srv.lastImage, small) {
+		if _, err := os.Stat(srv.lastPath); err == nil {
+			return filepath.Base(srv.lastPath), srv.lastPath, captureTime, 0, nil
+		}
 	}
 
-	return fileName, fullPathIncFile, captureTime, nil
+	// From img, at the screen's own size: small text is lost once shrunk. A
+	// capture is worth saving without its text.
+	var lines []textLine
+	textErr := errTextReadingOff
+	if srv.readsText() {
+		start := time.Now()
+		if lines, textErr = readText(img, screens); textErr != nil {
+			logrus.Errorf("read text: %v", textErr)
+		} else {
+			logrus.Infof("read %d lines of text in %s", len(lines), time.Since(start).Round(time.Millisecond))
+		}
+	}
+
+	fullpath, err := srv.capturer.SaveWebp(folder, fileName, small)
+	if err != nil {
+		return "", "", captureTime, 0, err
+	}
+	stat, err := os.Stat(fullpath)
+	if err != nil {
+		return "", "", captureTime, 0, err
+	}
+	if textErr == nil {
+		if err := srv.saveCaptureText(fullpath, lines); err != nil {
+			logrus.Errorf("save text of %s: %v", fullpath, err)
+		}
+	}
+	srv.lastImage, srv.lastPath = small, fullpath
+	return fileName, fullpath, captureTime, stat.Size(), nil
+}
+
+// DeleteOldCaptures deletes, for good, the captures of the days before the
+// last RetainForXDays, with their files, the text read in them and their
+// summaries, and the summaries of their periods.
+func (srv *server) DeleteOldCaptures(now time.Time) error {
+	keep := srv.settings.Get().KeepDays
+	if keep < 1 {
+		return nil // not a number of days the Settings window gives
+	}
+	// bod starts with the local date, whatever its offset from UTC.
+	cutoff := bod(now).AddDate(0, 0, -keep).Format(time.DateOnly)
+	paths := []string{}
+	if err := srv.db.Select(&paths, `SELECT DISTINCT fullpath FROM capture WHERE substr(bod, 1, 10) < ?1 AND fullpath <> ''`, cutoff); err != nil {
+		return fmt.Errorf("list old captures: %w", err)
+	}
+	folders := map[string]bool{}
+	for _, path := range paths {
+		// The rows stay if a file does, for the next run to try again.
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("delete old capture: %w", err)
+		}
+		folders[filepath.Dir(path)] = true
+	}
+	for folder := range folders {
+		_ = os.Remove(folder) // fails, as it should, on one that is not empty
+	}
+	if _, err := srv.db.Exec(`DELETE FROM capture_summary WHERE fullpath IN (SELECT fullpath FROM capture WHERE substr(bod, 1, 10) < ?1)`, cutoff); err != nil {
+		return fmt.Errorf("delete summaries of old captures: %w", err)
+	}
+	if _, err := srv.db.Exec(`DELETE FROM period_summary WHERE substr(bod, 1, 10) < ?1`, cutoff); err != nil {
+		return fmt.Errorf("delete summaries of old periods: %w", err)
+	}
+	if _, err := srv.db.Exec(`DELETE FROM capture_text WHERE fullpath IN (SELECT fullpath FROM capture WHERE substr(bod, 1, 10) < ?1)`, cutoff); err != nil {
+		return fmt.Errorf("delete text of old captures: %w", err)
+	}
+	if _, err := srv.db.Exec(`DELETE FROM capture WHERE substr(bod, 1, 10) < ?1`, cutoff); err != nil {
+		return fmt.Errorf("delete old captures: %w", err)
+	}
+	if len(paths) > 0 {
+		logrus.Infof("deleted %d capture files from before %s", len(paths), cutoff)
+	}
+	return nil
 }
 
 func bod(t time.Time) time.Time {
 	year, month, day := t.Date()
 	return time.Date(year, month, day, 0, 0, 0, 0, t.Location())
-}
-
-func (srv *server) settingsToFile(settings *proto.Settings) error {
-	path := srv.settingsFilePath
-	b, err := json.Marshal(settings)
-	if err != nil {
-		return err
-	}
-	err = os.WriteFile(path, b, fs.ModePerm)
-	if err != nil {
-		return err
-	}
-	return nil
-}
-
-func (srv *server) CurrentSettings() (*proto.Settings, error) {
-	if srv.settings == nil {
-		settings, err := srv.settingsFromFile()
-		if err != nil {
-			return nil, err
-		}
-		srv.settings = settings
-	}
-	return srv.settings, nil
-}
-
-func (srv *server) settingsFromFile() (*proto.Settings, error) {
-	path := srv.settingsFilePath
-
-	logrus.Info("settingsFilePath", path)
-	_, err := os.Stat(path)
-	if os.IsNotExist(err) {
-		srv.settingsToFile(&proto.Settings{ // default settings
-			IsEnabled:      true,
-			Rejections:     make([]string, 0),
-			RetainForXDays: 30,
-		})
-	}
-
-	b, err := ioutil.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-
-	settings := &proto.Settings{}
-	err = json.Unmarshal(b, settings)
-	if err != nil {
-		return nil, err
-	}
-
-	return settings, nil
 }

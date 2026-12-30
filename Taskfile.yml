@@ -1,148 +1,64 @@
 version: '3'
 
-vars:
-  APP_NAME: "Relapse"
+# Credentials for deploy only, never in git: APPLE_ID and APPLE_APP_PASSWORD (an
+# app-specific password from appleid.apple.com).
+dotenv: ['.deploy.env']
+
+# Relapse is a MyGo app with native UI, all Go: it builds with cgo off, as
+# the mygo CLI builds.
 
 tasks:
-
-  proto-be:
-    summary: proto gen for server
-    dir: proto
-    cmds: 
-      - protoc --twirp_out=. --go_out=./ --go_opt=Mrelapse.proto=./ ./relapse.proto
-      - protoc -I protoc-gen-gotag -I . --go_opt=Mrelapse.proto=github.com/nerdynz/relapse/proto  --go_out=$GOPATH/src ./relapse.proto 
-      - protoc -I protoc-gen-gotag -I . --gotag_out=auto="db-as-lower_snake_case":. ./relapse.proto
-
-  proto-fe:
-    summary: proto gen for client
-    dir: frontend
-    cmds: 
-      - pnpm twirpscript
-
-  proto: 
-    summary: proto gen
+  dev:
+    summary: Runs the development app, rebuilding it as the code changes
     cmds:
-      - task: proto-be
-      - task: proto-fe
+      - go tool mygo dev
 
-  pre-build:
-    summary: Pre-build hooks
+  appstore:
+    summary: Builds the signed, sandboxed Relapse.pkg for the Mac App Store into dist/appstore (see appstore/SETUP.md)
+    cmds:
+      - |
+        rm -rf dist/appstore
+        cp mygo.json mygo.json.bak
+        trap 'mv mygo.json.bak mygo.json' EXIT
+        cp mygo.appstore.json mygo.json
+        go tool mygo build
 
-  post-build:
-    summary: Post-build hooks
-
-  install-frontend-deps:
-    summary: Install frontend dependencies
-    dir: frontend
-    sources:
-      - package.json
-      - package-lock.json
-    generates:
-      - node_modules/*
+  deploy:
+    desc: Build the signed App Store package, upload it to App Store Connect (TestFlight), then bump the version for the next one
     preconditions:
-      - sh: npm version
-        msg: "Looks like npm isn't installed. Npm is part of the Node installer: https://nodejs.org/en/download/"
+      - sh: '[ -n "$APPLE_ID" ] && [ -n "$APPLE_APP_PASSWORD" ]'
+        msg: Set APPLE_ID and APPLE_APP_PASSWORD in .deploy.env
+      - sh: '[ -f appstore/Relapse.provisionprofile ]'
+        msg: appstore/Relapse.provisionprofile missing (see appstore/SETUP.md)
     cmds:
-      - pnpm install
+      - task: appstore
+      # altool exits 0 even when Apple rejects the upload: look for its success line.
+      - |
+        out=$(xcrun altool --upload-app --type macos -f dist/appstore/darwin-arm64/relapse-*.pkg -u "$APPLE_ID" -p "$APPLE_APP_PASSWORD" 2>&1) || true
+        echo "$out"
+        echo "$out" | grep -q "No errors uploading" || { echo "Upload failed: version not bumped" >&2; exit 1; }
+      - ./scripts/bump_version.sh
 
-  build-frontend:
-    summary: Build the frontend project
-    dir: frontend
-    deps:
-      - install-frontend-deps
+  run:
+    summary: Runs Relapse straight from the terminal, which lends it its Screen Recording permission
     cmds:
-      - pnpm run build
-
-  build:darwin:
-    summary: Builds the application
-    platforms:
-      - darwin
-    cmds:
-     - task: pre-build
-     - task: build-frontend
-     - go build -gcflags=all="-N -l" -o bin/testapp
-     - task: post-build
-    env:
-      CGO_CFLAGS: "-mmacosx-version-min=10.13"
-      CGO_LDFLAGS: "-mmacosx-version-min=10.13"
-      MACOSX_DEPLOYMENT_TARGET: "10.13"
-
-  build:windows:
-    summary: Builds the application for Windows
-    platforms:
-      - windows
-    cmds:
-      - task: pre-build
-      - task: build-frontend     
-      - go build -gcflags=all="-N -l" -o bin/testapp.exe
-      - task: post-build
+      - go run .
 
   build:
-    summary: Builds the application
+    summary: Builds Relapse.app and its disk image into dist/
+    # Signed with an Apple Development certificate when there is one, so
+    # macOS keeps Relapse's permissions from one build to the next. Ad hoc
+    # signing ("-") is new each build, and macOS forgets them.
     cmds:
-      # - task: build:darwin
-      - task: build-app-prod-darwin
-      - task: bundle
-      # - task: build:windows
+      - |
+        id=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -1)
+        if [ -z "$id" ]; then
+          echo "No Apple Development certificate: signing ad hoc, so permissions reset each build." >&2
+          echo "Create one in Xcode > Settings > Accounts > Manage Certificates > + > Apple Development." >&2
+        fi
+        go tool mygo build -sign "${id:--}"
 
-  generate-icons:
-    summary: Generates Windows `.ico` and Mac `.icns` files from an image
-    dir: build
+  test:
+    summary: Runs the view tests
     cmds:
-      # Generates both .ico and .icns files
-      - wails3 generate icons -input appicon.png
-
-  build-app-prod-darwin:
-    summary: Creates a production build of the application
-    cmds:
-      - task: pre-build
-      - task: build-frontend
-      - cp assets/rewind2.png frontend/dist/rewind2.png
-      - cp assets/appicon.png frontend/dist/appicon.png
-      - GOOS=darwin GOARCH={{.ARCH}} go build -tags production -ldflags="-w -s" -o build/bin/{{.APP_NAME}}
-      - task: post-build
-    env:
-      CGO_CFLAGS: "-mmacosx-version-min=10.13"
-      CGO_LDFLAGS: "-mmacosx-version-min=10.13"
-      MACOSX_DEPLOYMENT_TARGET: "10.13"
-    vars:
-      ARCH: $GOARCH
-
-  bundle:
-    summary: Builds a `.app` bundle
-    cmds:
-      - mkdir -p {{.APP_NAME}}.app/Contents/{MacOS,Resources}
-      - cp build/icons.icns {{.APP_NAME}}.app/Contents/Resources
-      - cp build/bin/{{.APP_NAME}} {{.APP_NAME}}.app/Contents/MacOS
-      - cp build/Info.plist {{.APP_NAME}}.app/Contents
-
-  package-darwin-arm64:
-    summary: Packages a production build of the application into a `.app` bundle
-    platform: darwin
-    deps:
-      - task: build-app-prod-darwin
-        vars:
-            ARCH: arm64
-      - generate-icons
-    cmds:
-      - task: create-app-bundle
-
-  generate:syso:
-    dir: build
-    platform: windows
-    cmds:
-      - wails generate syso -arch {{.ARCH}} -icon icon.ico -manifest wails.exe.manifest -info info.json -out ../wails.syso
-    vars:
-      ARCH: $GOARCH
-
-  package:windows:
-    summary: Packages a production build of the application into a `.exe` bundle
-    platform: windows
-    deps:
-      - generate-icons
-    cmds:
-      - task: generate:syso
-        vars:
-            ARCH: amd64
-      - go build -tags production -ldflags="-w -s -H windowsgui" -o bin/{{.APP_NAME}}.exe
-      - powershell Remove-item wails.syso
+      - go test -run 'TestTimeline|TestViewerZoom|TestWebpRoundTrip|TestDeleteOldCaptures|TestUnchangedScreenSharesFile|TestText|TestRecognizeText|TestWriteSummaries|TestFrontWindow|TestSettingsReading|TestSummaryToggle|TestOldEntriesTable' .
