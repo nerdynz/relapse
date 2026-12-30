@@ -20,6 +20,8 @@ type captureSummary struct {
 	Reference   string `db:"reference"`
 	Activity    string `db:"activity"`
 	Description string `db:"description"`
+	// Hint is what the model saw in the capture's image, "" where it saw none.
+	Hint string `db:"hint"`
 	// Status is "" for a summary written; else why there is none: "excluded"
 	// for an app turned off in Settings, "declined" for one the model would
 	// not write, "failed" for an error.
@@ -125,11 +127,11 @@ func (srv *server) writeSummary(ctx context.Context, model apple.Model) error {
 		summary.Status = "excluded"
 	} else {
 		start := time.Now()
-		e, err := model.Summarize(ctx, apple.Shown{App: c.App, Title: c.Title, Location: c.Location, Text: c.Text})
+		e, err := model.Summarize(ctx, apple.Shown{App: c.App, Title: c.Title, Location: c.Location, Text: c.Text, Image: c.Fullpath})
 		switch {
 		case err == nil:
 			summary = captureSummary{Client: e.Client, Project: e.Project, Reference: e.Reference,
-				Activity: string(e.Activity), Description: e.Description}
+				Activity: string(e.Activity), Description: e.Description, Hint: e.Hint}
 			logrus.Infof("wrote the summary of %s in %s", c.Fullpath, time.Since(start).Round(time.Millisecond))
 		case errors.Is(err, apple.ErrDeclined):
 			summary.Status = "declined"
@@ -142,8 +144,8 @@ func (srv *server) writeSummary(ctx context.Context, model apple.Model) error {
 		}
 	}
 	_, err = srv.db.ExecContext(ctx, `INSERT OR REPLACE INTO capture_summary
-		(fullpath, client, project, reference, activity, description, status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`,
-		c.Fullpath, summary.Client, summary.Project, summary.Reference, summary.Activity, summary.Description, summary.Status)
+		(fullpath, client, project, reference, activity, description, hint, status) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
+		c.Fullpath, summary.Client, summary.Project, summary.Reference, summary.Activity, summary.Description, summary.Hint, summary.Status)
 	if err == nil && srv.onSummary != nil {
 		srv.onSummary(c.Fullpath)
 	}
@@ -164,7 +166,7 @@ func (srv *server) LoadCaptureSummary(ctx context.Context, fullpath string) (*ca
 	e := &captureSummary{}
 	err := srv.db.GetContext(ctx, e, `SELECT COALESCE(client, '') AS client, COALESCE(project, '') AS project,
 		COALESCE(reference, '') AS reference, COALESCE(activity, '') AS activity,
-		COALESCE(description, '') AS description, COALESCE(status, '') AS status
+		COALESCE(description, '') AS description, COALESCE(hint, '') AS hint, COALESCE(status, '') AS status
 		FROM capture_summary WHERE fullpath = ?1`, fullpath)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

@@ -451,5 +451,9 @@ func openDB(path string) (*sqlx.DB, error) {
 			return nil, fmt.Errorf("add column %s: %w", column, err)
 		}
 	}
+	// What the model saw in a capture's image, since it was shown them.
+	if _, err := db.Exec("ALTER TABLE capture_summary ADD COLUMN hint TEXT"); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+		return nil, fmt.Errorf("add column hint: %w", err)
+	}
 	return db, nil
 }

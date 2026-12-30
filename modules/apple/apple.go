@@ -64,9 +64,12 @@ type Model interface {
 }
 
 // Period is what the captures of a stretch of time show: the windows in
-// front, the longest first, and the text read on the screen.
+// front, the longest first, what was seen in them and the text read on the
+// screen.
 type Period struct {
 	Windows []PeriodWindow
+	// Hints is what was seen in its captures' images, each once.
+	Hints []string
 	// Text is the lines read in its captures, each once, cut to what the
 	// model can take.
 	Text string
@@ -80,13 +83,16 @@ type PeriodWindow struct {
 	Captures int
 }
 
-// Shown is what a capture shows: the app in front, its window and the text
-// read on the screen.
+// Shown is what a capture shows: the app in front, its window, the text
+// read on the screen and the capture's image file.
 type Shown struct {
 	App      string
 	Title    string
 	Location string
 	Text     string
+	// Image is the path of the capture's image, which the model looks at
+	// where it can see images (macOS 27); "" for none.
+	Image string
 }
 
 // Summary is what a capture shows being worked on. A field the capture does
@@ -97,6 +103,9 @@ type Summary struct {
 	Reference   string
 	Activity    Activity
 	Description string
+	// Hint is what the model saw in the capture's image: "" where it was
+	// not given one, or cannot see images.
+	Hint string
 }
 
 // Activity is the kind of work.

@@ -27,7 +27,11 @@ func (f *fakeModel) Summarize(_ context.Context, in apple.Shown) (apple.Summary,
 	if err := f.errs[in.App]; err != nil {
 		return apple.Summary{}, err
 	}
-	return apple.Summary{Project: "p-" + in.App, Activity: apple.Coding, Description: "Work in " + in.App}, nil
+	e := apple.Summary{Project: "p-" + in.App, Activity: apple.Coding, Description: "Work in " + in.App}
+	if in.Image != "" {
+		e.Hint = "Screen of " + in.App
+	}
+	return e, nil
 }
 
 func (f *fakeModel) SummarizePeriod(_ context.Context, in apple.Period) (apple.Summary, error) {
@@ -84,14 +88,14 @@ func TestWriteSummaries(t *testing.T) {
 	if len(model.shown) != 2 || model.shown[0].App != "Mail" || model.shown[1].App != "Zed" {
 		t.Fatalf("asked of %+v, want Mail then Zed", model.shown)
 	}
-	if s := model.shown[1]; s.Title != "tax.go — invoice-api" || s.Location != "/src/invoice-api/tax.go" || s.Text != "screen text" {
-		t.Errorf("shown %+v, want the window title, location and text", s)
+	if s := model.shown[1]; s.Title != "tax.go — invoice-api" || s.Location != "/src/invoice-api/tax.go" || s.Text != "screen text" || s.Image != "a.webp" {
+		t.Errorf("shown %+v, want the window title, location, text and image", s)
 	}
 	if len(written) != 3 {
 		t.Errorf("told of %v, want the 3 captures read", written)
 	}
 	for path, want := range map[string]captureSummary{
-		"a.webp": {Project: "p-Zed", Activity: "coding", Description: "Work in Zed"},
+		"a.webp": {Project: "p-Zed", Activity: "coding", Description: "Work in Zed", Hint: "Screen of Zed"},
 		"b.webp": {Status: "excluded"},
 		"c.webp": {Status: "declined"},
 	} {

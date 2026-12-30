@@ -21,9 +21,14 @@ const periodMinutes = 15
 const (
 	// periodWindows is the most windows a period's summary is told of.
 	periodWindows = 8
-	// periodTextChars is the most screen text a period's summary is given:
-	// Apple's model takes 4,096 tokens, the windows and its answer included.
+	// periodTextChars is the most screen text a period's summary is given,
+	// what was seen in its images first, then the text read: Apple's model
+	// takes 4,096 tokens, the windows and its answer included.
 	periodTextChars = 6000
+	periodHintChars = 1500
+	// periodWait is how long after its end a period waits for its captures'
+	// summaries, and what was seen in them, before it is summarised without.
+	periodWait = 5 * time.Minute
 )
 
 // periodStartSQL is the start of the period of capture c, as RFC 3339 in
@@ -41,7 +46,7 @@ type periodSummary struct {
 }
 
 // writePeriodSummary writes the summary of the newest period that is over
-// and has none, from the windows and text of its captures. Only periods of
+// and has none, from the windows, images and text of its captures. Only periods of
 // the last hour: summaries are kept up with, not written of the past.
 func (srv *server) writePeriodSummary(ctx context.Context, model apple.Model, now time.Time) error {
 	if !srv.writesSummaries() {
@@ -80,13 +85,21 @@ func (srv *server) writePeriodSummary(ctx context.Context, model apple.Model, no
 	var caps []periodCapture
 	err = srv.db.SelectContext(ctx, &caps, `
 	SELECT c.fullpath, COALESCE(c.app_name, '') AS app, COALESCE(c.window_title, '') AS title,
-		COALESCE(c.location, '') AS location, COALESCE(t.text, '') AS text
+		COALESCE(c.location, '') AS location, COALESCE(t.text, '') AS text, COALESCE(s.hint, '') AS hint,
+		(t.fullpath IS NOT NULL AND s.fullpath IS NULL) AS pending
 	FROM capture c
 	LEFT JOIN capture_text t ON t.fullpath = c.fullpath
+	LEFT JOIN capture_summary s ON s.fullpath = c.fullpath
 	WHERE c.fullpath <> '' AND `+periodStartSQL+` = ?1
 	ORDER BY c.dt`, key)
 	if err != nil {
 		return fmt.Errorf("load period %s: %w", key, err)
+	}
+	// Its captures' summaries are written as they are taken, so are wanted
+	// only a moment, unless the model is held up.
+	if slices.ContainsFunc(caps, func(c periodCapture) bool { return c.Pending }) &&
+		now.Before(start.Add(periodMinutes*time.Minute+periodWait)) {
+		return errNoSummaryToWrite
 	}
 
 	in := periodShown(caps, srv.settings.Get().Excluded)
@@ -119,13 +132,17 @@ func (srv *server) writePeriodSummary(ctx context.Context, model apple.Model, no
 	return err
 }
 
-// periodCapture is a capture of a period, with the text read in it.
+// periodCapture is a capture of a period, with the text read in it and
+// what the model saw in its image.
 type periodCapture struct {
 	Fullpath string `db:"fullpath"`
 	App      string `db:"app"`
 	Title    string `db:"title"`
 	Location string `db:"location"`
 	Text     string `db:"text"`
+	Hint     string `db:"hint"`
+	// Pending is its text read and its summary not written yet.
+	Pending bool `db:"pending"`
 }
 
 // periodShown is what the captures of a period show, but of the apps
@@ -137,7 +154,8 @@ func periodShown(caps []periodCapture, excluded []string) apple.Period {
 	type window struct{ app, title, location string }
 	counts := map[window]int{}
 	var order []window
-	seen := map[string]bool{}  // lines taken already
+	var hints []string
+	seen := map[string]bool{}  // lines and hints taken already
 	paths := map[string]bool{} // captures read already: unchanged screens share a file
 	var fresh [][]string       // each capture's lines not seen before it
 	for _, c := range caps {
@@ -153,6 +171,10 @@ func periodShown(caps []periodCapture, excluded []string) apple.Period {
 			continue
 		}
 		paths[c.Fullpath] = true
+		if h := strings.TrimSpace(c.Hint); h != "" && !seen[h] {
+			seen[h] = true
+			hints = append(hints, h)
+		}
 		var lines []string
 		for _, l := range strings.Split(c.Text, "\n") {
 			l = strings.Join(strings.Fields(l), " ")
@@ -171,10 +193,29 @@ func periodShown(caps []periodCapture, excluded []string) apple.Period {
 		in.Windows = append(in.Windows, apple.PeriodWindow{App: w.app, Title: w.title, Location: w.location, Captures: counts[w]})
 	}
 
+	// Every other hint dropped until they fit, so that they are of the whole
+	// period.
+	chars := func(hs []string) (n int) {
+		for _, h := range hs {
+			n += len(h) + 1
+		}
+		return n
+	}
+	for len(hints) > 1 && chars(hints) > periodHintChars {
+		var kept []string
+		for i := 0; i < len(hints); i += 2 {
+			kept = append(kept, hints[i])
+		}
+		hints = kept
+	}
+	if chars(hints) <= periodHintChars {
+		in.Hints = hints
+	}
+	budget := periodTextChars - chars(in.Hints)
+
 	// A line from each capture in turn, so that the end of the period is told
 	// of as well as its start.
 	take := make([]int, len(fresh)) // how many of each capture's lines are taken
-	budget := periodTextChars
 	for more := true; more && budget > 0; {
 		more = false
 		for i, lines := range fresh {

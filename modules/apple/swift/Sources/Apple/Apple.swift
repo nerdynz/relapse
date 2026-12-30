@@ -139,6 +139,12 @@ final class SummaryModel: Model {
     the window title and the web address or file. Use only what is given.
     """
 
+    static let seenInstructions = """
+    Summarise what someone is doing on their computer, in one short line, from the app, \
+    the window title, the web address or file, and a screenshot of their screen. \
+    Use only what is given.
+    """
+
     func ready() throws {
         switch model.availability {
         case .available: return
@@ -149,7 +155,20 @@ final class SummaryModel: Model {
     }
 
     func summarize(in shown: Shown) async throws -> Summary {
-        let e: GeneratedSummary = try await generate(prompt(shown), instructions: Self.instructions)
+        // One call either way: with the screenshot where the model can see it.
+        var e: (description: String, activity: String, project: String, client: String)
+        var hint = ""
+        if #available(macOS 27, *), let image = imageURL(shown) {
+            let g: GeneratedSeenSummary = try await generate(instructions: Self.seenInstructions) {
+                prompt(shown)
+                Attachment(imageURL: image)
+            }
+            e = (g.description, g.activity, g.project, g.client)
+            hint = g.hint.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            let g: GeneratedSummary = try await generate(instructions: Self.instructions) { prompt(shown) }
+            e = (g.description, g.activity, g.project, g.client)
+        }
         // Names only as the title or address has them.
         let given = shown.title + "\n" + shown.location
         func named(_ s: String) -> String {
@@ -164,28 +183,37 @@ final class SummaryModel: Model {
             description = shown.title.isEmpty ? shown.location : shown.title
         }
         return Summary(client: named(e.client), project: project, reference: ref,
-                       activity: Activity(rawValue: e.activity) ?? .other, description: description)
+                       activity: Activity(rawValue: e.activity) ?? .other, description: description, hint: hint)
+    }
+
+    /// The capture's image, if there is one and the model can see images.
+    @available(macOS 27, *)
+    private func imageURL(_ s: Shown) -> URL? {
+        guard !s.image.isEmpty, model.capabilities.contains(.vision),
+              FileManager.default.fileExists(atPath: s.image) else { return nil }
+        return URL(fileURLWithPath: s.image)
     }
 
     static let periodInstructions = """
     Summarise what someone worked on over a stretch of time on their computer, as one \
-    timesheet entry, from the windows they had in front, the longest first, and the text \
-    read on their screen. Say what the work was, not which apps were used. \
+    timesheet entry, from the windows they had in front, the longest first, what was seen \
+    on their screen and the text read on it. Say what the work was, not which apps were used. \
     Use only what is given.
     """
 
     func summarizePeriod(in period: Period) async throws -> Summary {
-        let e: GeneratedPeriod = try await generate(prompt(period), instructions: Self.periodInstructions)
+        let e: GeneratedPeriod = try await generate(instructions: Self.periodInstructions) { prompt(period) }
         // Names only as the windows or the screen have them.
-        let given = period.windows.map { $0.title + "\n" + $0.location }.joined(separator: "\n") + "\n" + period.text
+        let given = period.windows.map { $0.title + "\n" + $0.location }.joined(separator: "\n") + "\n" +
+            period.hints.joined(separator: "\n") + "\n" + period.text
         func named(_ s: String) -> String {
             let s = s.trimmingCharacters(in: .whitespacesAndNewlines)
             return s.count <= 60 && given.range(of: s, options: .caseInsensitive) != nil ? s : ""
         }
         // The longest window's ticket and repository, before the screen's.
-        let shown = period.windows.map { Shown(app: $0.app, title: $0.title, location: $0.location, text: "") }
+        let shown = period.windows.map { Shown(app: $0.app, title: $0.title, location: $0.location, text: "", image: "") }
         var ref = shown.lazy.map(reference).first { !$0.isEmpty } ?? ""
-        if ref.isEmpty { ref = reference(Shown(app: "", title: "", location: "", text: period.text)) }
+        if ref.isEmpty { ref = reference(Shown(app: "", title: "", location: "", text: period.text, image: "")) }
         var project = period.windows.lazy.compactMap { self.repository($0.location) }.first ?? named(e.project)
         if project == ref { project = "" }
         var description = e.description.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -193,16 +221,17 @@ final class SummaryModel: Model {
             description = w.title.isEmpty ? w.app : w.title
         }
         return Summary(client: named(e.client), project: project, reference: ref,
-                       activity: Activity(rawValue: e.activity) ?? .other, description: description)
+                       activity: Activity(rawValue: e.activity) ?? .other, description: description, hint: "")
     }
 
     /// Asks the model for a T, its errors as the module's.
-    private func generate<T: Generable>(_ prompt: String, instructions: String) async throws -> T {
+    private func generate<T: Generable>(instructions: String,
+                                        @PromptBuilder _ content: () throws -> Prompt) async throws -> T {
         try ready()
         let session = LanguageModelSession(model: model, instructions: instructions)
         do {
-            return try await session.respond(to: prompt, generating: T.self,
-                                             options: GenerationOptions(sampling: .greedy)).content
+            return try await session.respond(generating: T.self, options: GenerationOptions(sampling: .greedy),
+                                             prompt: content).content
         } catch LanguageModelSession.GenerationError.rateLimited, LanguageModelSession.GenerationError.concurrentRequests {
             throw AppleError.busy
         } catch LanguageModelSession.GenerationError.assetsUnavailable {
@@ -212,6 +241,18 @@ final class SummaryModel: Model {
                 LanguageModelSession.GenerationError.unsupportedLanguageOrLocale,
                 LanguageModelSession.GenerationError.exceededContextWindowSize {
             throw AppleError.declined
+        } catch {
+            // macOS 27's errors, which prompts with images may throw.
+            if #available(macOS 27, *), let e = error as? LanguageModelError {
+                switch e {
+                case .rateLimited: throw AppleError.busy
+                case .guardrailViolation, .refusal, .unsupportedLanguageOrLocale, .contextSizeExceeded,
+                     .unsupportedTranscriptContent:
+                    throw AppleError.declined
+                default: break
+                }
+            }
+            throw error
         }
     }
 
@@ -255,9 +296,26 @@ final class SummaryModel: Model {
             if !w.location.isEmpty { line += " (\(w.location))" }
             out += line + ", \(max(1, w.captures / 2)) min\n"
         }
+        if !p.hints.isEmpty { out += "Seen on screen:\n" + p.hints.map { "- " + $0 + "\n" }.joined() }
         if !p.text.isEmpty { out += "Screen text:\n" + p.text }
         return out
     }
+}
+
+/// A summary of a capture with its screenshot, and what the model saw in it.
+@available(macOS 26, *)
+@Generable
+struct GeneratedSeenSummary {
+    @Guide(description: "A short, plain summary of what the person is doing, from the window title, web address and screenshot. At most 12 words.")
+    var description: String
+    @Guide(description: "The kind of work.", .anyOf(Activity.allCases.map(\.rawValue)))
+    var activity: String
+    @Guide(description: "The project, repository or document the title or address names. Otherwise empty.")
+    var project: String
+    @Guide(description: "The client company the title or address names. Otherwise empty.")
+    var client: String
+    @Guide(description: "What the screenshot shows, in one plain sentence: the kind of screen and what is on it. At most 20 words.")
+    var hint: String
 }
 
 @available(macOS 26, *)
