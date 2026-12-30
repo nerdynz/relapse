@@ -16,10 +16,13 @@ import (
 // back-to-back periods of the same project and client make one.
 type timesheetEntry struct {
 	Start, End time.Time
-	Client     string
-	Project    string
-	Reference  string
-	Activity   string
+	// Captured is the time captured in it, 30 seconds a capture: time away
+	// from the computer is not.
+	Captured  time.Duration
+	Client    string
+	Project   string
+	Reference string
+	Activity  string
 	// Descriptions is what each of its periods says was done, each once.
 	Descriptions []string
 }
@@ -53,6 +56,7 @@ func timesheetEntries(periods []periodSummary) []timesheetEntry {
 			last := &out[n-1]
 			if last.End.Equal(start) && p.Project != "" && p.Project == last.Project && p.Client == last.Client {
 				last.End = end
+				last.Captured += time.Duration(p.Captures) * captureEvery
 				if last.Reference == "" {
 					last.Reference = p.Reference
 				}
@@ -62,7 +66,7 @@ func timesheetEntries(periods []periodSummary) []timesheetEntry {
 				continue
 			}
 		}
-		out = append(out, timesheetEntry{Start: start, End: end, Client: p.Client, Project: p.Project,
+		out = append(out, timesheetEntry{Start: start, End: end, Captured: time.Duration(p.Captures) * captureEvery, Client: p.Client, Project: p.Project,
 			Reference: p.Reference, Activity: p.Activity, Descriptions: []string{p.Description}})
 	}
 	return out
@@ -137,7 +141,8 @@ func (m *mainUI) timesheetRow(e timesheetEntry) {
 		Children(func() {
 			ui.Row().Style(s.Gap(8)).Children(func() {
 				ui.Text(label).Style(s.FontSize(12), s.FontWeight(s.Semibold), s.Grow(1), s.NoWrap(true))
-				ui.Text(formatDuration(e.End.Sub(e.Start))).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoWrap(true))
+				ui.Text(formatDuration(e.Captured)).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.NoWrap(true)).
+					Tooltip("Time at the computer")
 			})
 			if d := e.details(); d != "" {
 				ui.Text(d).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))

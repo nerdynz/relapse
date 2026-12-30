@@ -61,8 +61,9 @@ func main() {
 
 	relapse.Scheduler.Every(int(captureEvery / time.Second)).Seconds().SingletonMode().Do(func() {
 		// macOS tells an app of a permission given while it runs only once it
-		// starts again: until then, capturing would only fail.
-		if !screenRecordingAllowed() || capturePaused.Load() {
+		// starts again: until then, capturing would only fail. Nothing is
+		// captured while the user is away.
+		if !screenRecordingAllowed() || capturePaused.Load() || relapse.Capture.away() {
 			return
 		}
 		logrus.Info("capturing")

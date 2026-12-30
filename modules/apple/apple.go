@@ -1,5 +1,6 @@
 // Package apple is what Relapse uses of Apple's frameworks that Go cannot
-// call itself: Accessibility, for what the focused window shows, and Apple
+// call itself: Accessibility, for what the focused window shows, input and
+// power state, for whether anyone is at the computer, and Apple
 // Intelligence's on-device model, for summaries of captures. Both are Swift
 // (swift/), with no cgo.
 package apple
@@ -24,6 +25,21 @@ type Focus interface {
 	// not, with where they are and the web page or file each shows: none
 	// without Accessibility.
 	Windows(app string) ([]AppWindow, error)
+}
+
+// Presence tells whether someone is at the computer.
+//
+//mygo:native
+type Presence interface {
+	// IdleSeconds is the time since the last keyboard, mouse or trackpad
+	// input.
+	IdleSeconds() float64
+	// DisplayKeptAwake reports whether an app is keeping the display from
+	// sleeping, as video players and calls do while no one touches anything.
+	DisplayKeptAwake() bool
+	// Locked reports whether the screen is locked, or another user's session
+	// is in front.
+	Locked() bool
 }
 
 // AppWindow is a window of an app, where it is on the desktop, in points from

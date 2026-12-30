@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import IOKit.pwr_mgt
 #if canImport(FoundationModels)
 import FoundationModels
 #endif
@@ -104,6 +105,33 @@ final class AXFocus: Focus {
         parts.user = nil
         parts.password = nil
         return parts.string ?? ""
+    }
+}
+
+// MARK: Presence
+
+func makePresence() throws -> any Presence { SystemPresence() }
+
+final class SystemPresence: Presence {
+    func idleSeconds() -> Double {
+        // kCGAnyInputEventType: every kind of input.
+        CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!)
+    }
+
+    func displayKeptAwake() -> Bool {
+        var status: Unmanaged<CFDictionary>?
+        guard IOPMCopyAssertionsStatus(&status) == kIOReturnSuccess,
+              let dict = status?.takeRetainedValue() as? [String: Any] else { return false }
+        for key in [kIOPMAssertPreventUserIdleDisplaySleep as String, "NoDisplaySleepAssertion"] {
+            if let n = dict[key] as? Int, n > 0 { return true }
+        }
+        return false
+    }
+
+    func locked() -> Bool {
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        if session["CGSSessionScreenIsLocked"] as? Bool == true { return true }
+        return session[kCGSessionOnConsoleKey as String] as? Bool == false
     }
 }
 

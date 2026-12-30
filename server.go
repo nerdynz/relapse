@@ -66,6 +66,10 @@ type server struct {
 	// summary written by onSummary.
 	focus apple.Focus
 	model apple.Model
+	// presence tells whether the user is at the computer, nil where Relapse
+	// cannot ask; wasAway is what it last told, for the log.
+	presence apple.Presence
+	wasAway  bool
 	// browsers asks the browsers macOS allows for the tab in front,
 	// with AppleScript; nil where Relapse cannot.
 	browsers    *browserAccess
@@ -92,6 +96,11 @@ func NewCaptureServer(db *sqlx.DB) *server {
 		srv.focus = f
 	} else {
 		logrus.Infof("no window locations: %v", err)
+	}
+	if p, err := apple.NewPresence(); err == nil {
+		srv.presence = p
+	} else {
+		logrus.Infof("no idle time: %v", err)
 	}
 	if b, err := applescript.NewBrowsers(); err == nil {
 		srv.browsers = &browserAccess{browsers: b}

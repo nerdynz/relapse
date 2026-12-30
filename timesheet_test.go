@@ -6,7 +6,7 @@ import (
 
 func TestTimesheetEntries(t *testing.T) {
 	p := func(start, end, project, desc, status string) periodSummary {
-		return periodSummary{Start: "2026-12-30T" + start + ":00+13:00", End: "2026-12-30T" + end + ":00+13:00",
+		return periodSummary{Start: "2026-12-30T" + start + ":00+13:00", End: "2026-12-30T" + end + ":00+13:00", Captures: 20,
 			captureSummary: captureSummary{Project: project, Description: desc, Status: status}}
 	}
 	got := timesheetEntries([]periodSummary{
@@ -39,8 +39,9 @@ func TestTimesheetEntries(t *testing.T) {
 				e.Start.Format("3:04"), e.End.Format("3:04"), e.Descriptions, w.start, w.end, w.descs)
 		}
 	}
-	if d := got[0].End.Sub(got[0].Start); formatDuration(d) != "45m" || formatDuration(d*2) != "1h 30m" {
-		t.Errorf("durations %s, %s", formatDuration(d), formatDuration(d*2))
+	// The time captured, not the periods': 10 minutes of each 15.
+	if d := got[0].Captured; formatDuration(d) != "30m" || formatDuration(d*3) != "1h 30m" {
+		t.Errorf("durations %s, %s; want 30m, 1h 30m", formatDuration(d), formatDuration(d*3))
 	}
 }
 
