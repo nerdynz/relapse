@@ -41,7 +41,6 @@ type mainUI struct {
 type dayLoader interface {
 	LoadCapturedDay(bod time.Time) (*CapturedDay, error)
 	LoadCaptureText(ctx context.Context, fullpath string) ([]textLine, error)
-	LoadCaptureSummary(ctx context.Context, fullpath string) (*captureSummary, error)
 	LoadPeriodSummaries(ctx context.Context, bod time.Time) ([]periodSummary, error)
 	EntryCapture(ctx context.Context, e glanceEntry) (slot int, ok bool, err error)
 	urlAccessProblem() string
@@ -51,7 +50,6 @@ type dayLoader interface {
 func newMainUI(srv dayLoader) *mainUI {
 	v := newViewer()
 	v.loadText = srv.LoadCaptureText
-	v.loadSummary = srv.LoadCaptureSummary
 	return &mainUI{
 		srv:       srv,
 		date:      ui.NewSignal(bod(time.Now())),
@@ -463,10 +461,6 @@ func (m *mainUI) captured(c *Capture) {
 			m.load()
 		}
 	})
-}
-
-func (m *mainUI) summaryWritten(fullpath string) {
-	m.ctx.Post(func() { m.viewer.summaryWritten(fullpath) })
 }
 
 func (m *mainUI) load() {

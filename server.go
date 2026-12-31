@@ -67,7 +67,6 @@ type server struct {
 	browsers  *browserAccess
 
 	summaryWake     chan struct{}
-	onSummary       func(fullpath string)
 	onPeriodSummary func(start time.Time)
 }
 
@@ -244,7 +243,6 @@ func (srv *server) CaptureScreens() (*Capture, error) {
 	if err != nil {
 		return nil, fmt.Errorf("DB trans commit failed: %v", err)
 	}
-	srv.wakeSummaries()
 
 	return capture, nil
 }

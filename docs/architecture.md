@@ -26,7 +26,6 @@ Every 30 seconds (`main.go`, gocron):
 5. **Record** a `capture` row, with the front window title and URL if
    summaries are on (`summary.go` `frontWindow`, which asks the browser via
    `browsers.go`, or falls back to Accessibility).
-6. **Wake** the summary loop.
 
 `DeleteOldCaptures` runs hourly and deletes everything older than `KeepDays`.
 
@@ -35,17 +34,17 @@ Every 30 seconds (`main.go`, gocron):
 `summary.go` `writeSummaries` is a background loop that runs while
 summaries are on in Settings:
 
-1. **Period summaries first** (`periods.go`). This handles the newest finished
-   15 minute period without a summary, from the last hour only. It waits up
-   to 5 min for that period's capture summaries, then builds one input from
-   all its captures: windows sorted by time in front, de-duplicated OCR lines
-   taken round-robin across captures, and image hints. That goes to
+1. **Period summaries** (`periods.go`). This handles the newest finished
+   15 minute period without a summary, from the last hour only. It builds one
+   input from all the period's captures: windows sorted by time in front, and
+   de-duplicated OCR lines taken round-robin across captures. That goes to
    `Model.SummarizePeriod` and is saved in `period_summary`.
-2. **Then capture summaries.** The newest OCR'd capture without a summary goes
-   to `Model.Summarize`, along with the screenshot on macOS 27, and is saved
-   in `capture_summary`.
-3. When there's nothing left to do, or the model isn't ready, it sleeps until
-   woken or for 10 min. When macOS rate limits it, it backs off for 2 min.
+2. When there's nothing left to do, or the model isn't ready, it sleeps until
+   a minute after the current period ends, or until a settings change wakes
+   it. When macOS rate limits it, it backs off for 2 min.
+
+Single captures aren't summarised. That ran the model every 30 seconds and
+used too much of the Mac.
 
 The model is Apple's on-device Foundation Models, in
 `modules/apple/swift/Sources/Apple/Apple.swift`. The prompts are there too.
@@ -55,7 +54,7 @@ The model is Apple's on-device Foundation Models, in
 - `mainui.go` is the main window: title bar, timeline, date, record and Live
   buttons, and the hours total.
 - `viewer.go` is the screenshot view: zoom, pan, text selection and copy, and
-  the summary overlay. `textlayout.go` turns OCR lines into selectable words.
+  the time and app overlay. `textlayout.go` turns OCR lines into selectable words.
 - `glance.go` is the Day at a Glance panel (one row per period, never merged).
   Clicking a row jumps to `bestCapture`.
 - `settings.go` is the settings store (JSON) and the Settings window.
@@ -82,7 +81,7 @@ Everything lives in the XDG config dir under `relapse/`:
   - `capture`: one row per 30s slot, keyed by `bod` (start of day).
   - `app`: every app ever seen.
   - `capture_text`: OCR text.
-  - `capture_summary`
+  - `capture_summary`: no longer written; old rows age out.
   - `period_summary`
 - `relapse-settings.json`
 - `YYYY_Mon_DD/` folders of webp screenshots.

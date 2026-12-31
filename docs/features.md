@@ -33,7 +33,7 @@ Your total for the day, right in the title bar.
 
 ### See what you were doing at a glance
 
-Apple Intelligence writes a short summary of each screenshot.
+Apple Intelligence writes a short summary of every 15 minutes, shown in Day at a Glance.
 
 - Runs on your Mac using Apple's on-device model. Nothing is sent anywhere.
 - Picks out the project, client and ticket/PR number when the window shows them.
@@ -105,13 +105,6 @@ Click an entry in Day at a Glance to jump to the screenshot that best represents
 
 - Picks the window you used most, preferring one that mentions the entry's project or ticket, then the screenshot with the most text.
 - The entry for the current screenshot is highlighted.
-
-### Summaries that see the screenshot **New**
-
-On macOS 27, Apple Intelligence looks at the screenshot itself, not just its text.
-
-- Helps with design work, video calls, diagrams and other things without much text.
-- Still a single on-device call per screenshot.
 
 ### Knows when you've walked away **New**
 

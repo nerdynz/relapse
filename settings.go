@@ -425,7 +425,7 @@ func (st *settingsUI) reading(set Settings) {
 					if b := blocked.Get(); b != "" {
 						return b
 					}
-					return "Apple Intelligence summarises each capture: the task, project and ticket, for timesheets and more. On this Mac."
+					return "Apple Intelligence summarises each quarter hour: the task, project and ticket, for Day at a Glance. On this Mac."
 				}).Style(hint)
 			})
 			ui.Switch(summaries, "").Label("Write summaries").

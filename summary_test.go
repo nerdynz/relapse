@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -15,22 +14,13 @@ import (
 type fakeModel struct {
 	ready   error
 	errs    map[string]error
-	shown   []apple.Shown
 	periods []apple.Period
 }
 
 func (f *fakeModel) Ready() error { return f.ready }
 
-func (f *fakeModel) Summarize(_ context.Context, in apple.Shown) (apple.Summary, error) {
-	f.shown = append(f.shown, in)
-	if err := f.errs[in.App]; err != nil {
-		return apple.Summary{}, err
-	}
-	e := apple.Summary{Project: "p-" + in.App, Activity: apple.Coding, Description: "Work in " + in.App}
-	if in.Image != "" {
-		e.Hint = "Screen of " + in.App
-	}
-	return e, nil
+func (f *fakeModel) Summarize(context.Context, apple.Shown) (apple.Summary, error) {
+	panic("captures aren't summarised")
 }
 
 func (f *fakeModel) SummarizePeriod(_ context.Context, in apple.Period) (apple.Summary, error) {
@@ -41,80 +31,20 @@ func (f *fakeModel) SummarizePeriod(_ context.Context, in apple.Period) (apple.S
 	return apple.Summary{Project: "p-" + in.Windows[0].App, Activity: apple.Coding, Description: "Period in " + in.Windows[0].App}, nil
 }
 
-func TestWriteSummaries(t *testing.T) {
-	db, err := openDB(filepath.Join(t.TempDir(), "test.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	srv := &server{db: db, settings: newSettings(Settings{Excluded: []string{"1Password"}, ReadText: true})}
-	ctx := context.Background()
-	if err := srv.writeSummary(ctx, &fakeModel{}); !errors.Is(err, errSummariesOff) {
-		t.Errorf("with summaries off by default: %v, want errSummariesOff", err)
-	}
-	srv.settings.Update(func(s *Settings) { s.Summaries = true })
-	for _, c := range []struct{ dt, path, app, title, location string }{
-		{"2026-12-27T10:00:00+13:00", "a.webp", "Zed", "tax.go — invoice-api", "/src/invoice-api/tax.go"},
-		{"2026-12-27T10:00:30+13:00", "b.webp", "1Password", "Vault", ""},
-		{"2026-12-27T10:01:00+13:00", "c.webp", "Mail", "Offsite", ""},
-		// Unchanged screen: same file, same summary.
-		{"2026-12-27T10:01:30+13:00", "c.webp", "Mail", "Offsite", ""},
-		{"2026-12-27T10:02:00+13:00", "unread.webp", "Zed", "", ""},
+func TestUntilNextPeriod(t *testing.T) {
+	for _, c := range []struct {
+		now  string
+		want time.Duration
+	}{
+		{"2026-12-27T10:00:00+13:00", 16 * time.Minute},
+		{"2026-12-27T10:14:30+13:00", 90 * time.Second},
+		{"2026-12-27T10:15:30+13:00", 15*time.Minute + 30*time.Second},
+		{"2026-12-27T10:59:00+05:45", 2 * time.Minute},
 	} {
-		db.MustExec(`INSERT INTO capture (row_num, dt, fullpath, app_name, window_title, location) VALUES (0, ?, ?, ?, ?, ?)`,
-			c.dt, c.path, c.app, c.title, c.location)
-	}
-	for _, path := range []string{"a.webp", "b.webp", "c.webp"} {
-		db.MustExec(`INSERT INTO capture_text (fullpath, text) VALUES (?, 'screen text')`, path)
-	}
-
-	model := &fakeModel{ready: apple.ErrNotReady}
-	if err := srv.writeSummary(ctx, model); !errors.Is(err, apple.ErrNotReady) {
-		t.Errorf("before the model is ready: %v, want ErrNotReady", err)
-	}
-
-	model = &fakeModel{errs: map[string]error{"Mail": apple.ErrDeclined}}
-	var written []string
-	srv.onSummary = func(path string) { written = append(written, path) }
-	for range 5 {
-		if err := srv.writeSummary(ctx, model); errors.Is(err, errNoSummaryToWrite) {
-			break
-		} else if err != nil {
-			t.Fatal(err)
+		now, _ := time.Parse(time.RFC3339, c.now)
+		if got := untilNextPeriod(now); got != c.want {
+			t.Errorf("at %s: %s, want %s", c.now, got, c.want)
 		}
-	}
-	// Newest first; excluded apps never sent.
-	if len(model.shown) != 2 || model.shown[0].App != "Mail" || model.shown[1].App != "Zed" {
-		t.Fatalf("asked of %+v, want Mail then Zed", model.shown)
-	}
-	if s := model.shown[1]; s.Title != "tax.go — invoice-api" || s.Location != "/src/invoice-api/tax.go" || s.Text != "screen text" || s.Image != "a.webp" {
-		t.Errorf("shown %+v, want the window title, location, text and image", s)
-	}
-	if len(written) != 3 {
-		t.Errorf("told of %v, want the 3 captures read", written)
-	}
-	for path, want := range map[string]captureSummary{
-		"a.webp": {Project: "p-Zed", Activity: "coding", Description: "Work in Zed", Hint: "Screen of Zed"},
-		"b.webp": {Status: "excluded"},
-		"c.webp": {Status: "declined"},
-	} {
-		if got, err := srv.LoadCaptureSummary(ctx, path); err != nil || got == nil || *got != want {
-			t.Errorf("summary of %s: %+v, %v; want %+v", path, got, err, want)
-		}
-	}
-	if got, err := srv.LoadCaptureSummary(ctx, "unread.webp"); got != nil || err != nil {
-		t.Errorf("summary of a capture not read: %+v, %v; want none", got, err)
-	}
-
-	// Busy is retried later; nothing stored.
-	db.MustExec(`INSERT INTO capture (row_num, dt, fullpath, app_name) VALUES (0, '2026-12-27T10:03:00+13:00', 'd.webp', 'Safari')`)
-	db.MustExec(`INSERT INTO capture_text (fullpath, text) VALUES ('d.webp', 'x')`)
-	model.errs["Safari"] = apple.ErrBusy
-	if err := srv.writeSummary(ctx, model); !errors.Is(err, apple.ErrBusy) {
-		t.Errorf("busy: %v", err)
-	}
-	if got, _ := srv.LoadCaptureSummary(ctx, "d.webp"); got != nil {
-		t.Errorf("kept %+v while busy", got)
 	}
 }
 
@@ -241,9 +171,9 @@ func TestOldEntriesTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	srv := &server{db: db}
-	if got, err := srv.LoadCaptureSummary(context.Background(), "a.webp"); err != nil || got == nil || got.Description != "Review pull request" {
-		t.Errorf("summary %+v, %v; want the one kept as an entry", got, err)
+	var got string
+	if err := db.Get(&got, `SELECT description FROM capture_summary WHERE fullpath = 'a.webp'`); err != nil || got != "Review pull request" {
+		t.Errorf("summary %q, %v; want the one kept as an entry", got, err)
 	}
 	if db, err := openDB(path); err != nil {
 		t.Errorf("opened again: %v", err)

@@ -27,27 +27,22 @@ type viewer struct {
 	zoom *ui.Signal[float32] // relative to fit
 	pan  ui.Point            // offset from center
 
-	loadText    func(ctx context.Context, path string) ([]textLine, error)
-	loadSummary func(ctx context.Context, path string) (*captureSummary, error)
-	summary     *ui.Signal[*captureSummary]
-	showSummary *ui.Signal[bool]
-	text        *textLayout
-	overText    *ui.Signal[bool]
+	loadText func(ctx context.Context, path string) ([]textLine, error)
+	text     *textLayout
+	overText *ui.Signal[bool]
 	// Selection word indexes, -1 for none.
 	anchor, focus int
 }
 
 func newViewer() *viewer {
 	return &viewer{
-		bitmap:      ui.NewSignal[*ui.Bitmap](nil),
-		requests:    make(chan string, 1),
-		cache:       bitmapCache{max: 6},
-		zoom:        ui.NewSignal[float32](1),
-		overText:    ui.NewSignal(false),
-		summary:     ui.NewSignal[*captureSummary](nil),
-		showSummary: ui.NewSignal(true),
-		anchor:      -1,
-		focus:       -1,
+		bitmap:   ui.NewSignal[*ui.Bitmap](nil),
+		requests: make(chan string, 1),
+		cache:    bitmapCache{max: 6},
+		zoom:     ui.NewSignal[float32](1),
+		overText: ui.NewSignal(false),
+		anchor:   -1,
+		focus:    -1,
 	}
 }
 
@@ -60,10 +55,7 @@ var (
 		s.FontSize(13), s.Hover(s.Background(s.Palette.SurfaceHover)), s.Pressed(s.Background(s.Palette.SurfacePressed)))
 	zoomLabel      = s.Of(s.Width(44), s.FontSize(12), s.TextAlign(s.Center), s.TextColor(s.Palette.TextMuted))
 	selectionColor = s.RGBA(10, 132, 255, 0.35)
-	summaryButton  = s.Of(s.Width(22), s.Height(20), s.Radius(5), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
-		s.Hover(s.Background(s.Palette.SurfaceHover)), s.Pressed(s.Background(s.Palette.SurfacePressed)))
-	summaryIcon = svgIcon(`<path d="M3 4h10M3 8h10M3 12h6"/>`)
-	emptyText   = s.Of(s.FontSize(14), s.TextColor(s.Palette.TextMuted))
+	emptyText      = s.Of(s.FontSize(14), s.TextColor(s.Palette.TextMuted))
 )
 
 // Scroll points per 10% zoom. A mouse wheel notch is 40 on macOS.
@@ -191,21 +183,6 @@ func (v *viewer) view(m *mainUI) {
 			ui.Show(func() bool { return m.current() != nil && m.current().IsReal }, func() {
 				ui.Column().Style(overlayPanel, s.Direction(s.Vertical), s.Align(s.Start), s.Gap(3),
 					s.Bottom(12), s.Left(12), s.Padding(5, 10), s.MaxWidth(620)).Children(func() {
-					hasSummary := func() bool { e := v.summary.Get(); return e != nil && e.Description != "" }
-					ui.Show(func() bool { return hasSummary() && v.showSummary.Get() }, func() {
-						ui.Text(func() string {
-							if e := v.summary.Get(); e != nil {
-								return e.Description
-							}
-							return ""
-						}).Style(s.FontSize(13), s.FontWeight(s.Semibold))
-						ui.Text(func() string {
-							if e := v.summary.Get(); e != nil {
-								return e.details()
-							}
-							return ""
-						}).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-					})
 					ui.Row().Style(s.Direction(s.Horizontal), s.Align(s.Center), s.Gap(6)).Children(func() {
 						ui.Text(func() string {
 							c := m.current()
@@ -214,23 +191,6 @@ func (v *viewer) view(m *mainUI) {
 							}
 							return m.slotTime(m.index.Get()).Format("Mon 2 Jan, 3:04:05 PM") + "  ·  " + c.AppName
 						}).Style(s.FontSize(12), s.NoWrap(true))
-						ui.Show(hasSummary, func() {
-							tip := func() string {
-								if v.showSummary.Get() {
-									return "Hide Summary"
-								}
-								return "Show Summary"
-							}
-							ui.ButtonBase().Label("Toggle Summary").Tooltip(tip).Checked(v.showSummary.Get).
-								Style(summaryButton, s.Dynamic(func() s.Attr {
-									if v.showSummary.Get() {
-										return s.TextColor(s.Palette.Text)
-									}
-									return s.TextColor(s.Palette.TextMuted)
-								})).
-								OnClick(func() { v.showSummary.Set(!v.showSummary.Peek()) }).
-								Children(func() { ui.Icon(summaryIcon).Style(s.Width(14), s.Height(14)) })
-						})
 					})
 				})
 			})
@@ -287,36 +247,9 @@ func (v *viewer) decode(c *ui.Context, requests <-chan string) {
 func (v *viewer) present(bm *ui.Bitmap) {
 	v.bitmap.Set(bm)
 	v.setText(nil)
-	v.summary.Set(nil)
 	if bm != nil {
 		v.fetchText(v.want, bm)
-		v.fetchSummary(v.want, bm)
 	}
-}
-
-// summaryWritten reloads the summary if it's for the capture being shown.
-func (v *viewer) summaryWritten(path string) {
-	if bm := v.bitmap.Peek(); bm != nil && path == v.want {
-		v.fetchSummary(path, bm)
-	}
-}
-
-func (v *viewer) fetchSummary(path string, bm *ui.Bitmap) {
-	if v.loadSummary == nil {
-		return
-	}
-	go func() {
-		e, err := v.loadSummary(context.Background(), path)
-		if err != nil {
-			logrus.Errorf("load summary of %s: %v", path, err)
-			return
-		}
-		v.ctx.Post(func() {
-			if bm == v.bitmap.Peek() {
-				v.summary.Set(e)
-			}
-		})
-	}()
 }
 
 func (v *viewer) fetchText(path string, bm *ui.Bitmap) {

@@ -44,13 +44,6 @@ var (
 
 func main() {
 	relapse = NewApp()
-	relapse.Capture.onSummary = func(fullpath string) {
-		mygo.RunOnMain(func() {
-			if mainView != nil {
-				mainView.summaryWritten(fullpath)
-			}
-		})
-	}
 	relapse.Capture.onPeriodSummary = func(start time.Time) {
 		mygo.RunOnMain(func() {
 			if mainView != nil {

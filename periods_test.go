@@ -32,21 +32,9 @@ func TestWritePeriodSummaries(t *testing.T) {
 			c.dt, c.path, c.app, c.title)
 		db.MustExec(`INSERT OR IGNORE INTO capture_text (fullpath, text) VALUES (?, ?)`, c.path, c.text)
 	}
-	// All capture summaries done except 10:15's.
-	for _, c := range []struct{ path, hint string }{
-		{"a.webp", "Code editor with Go"}, {"b.webp", ""}, {"c.webp", "An email from Acme"}, {"e.webp", ""},
-	} {
-		db.MustExec(`INSERT INTO capture_summary (fullpath, hint) VALUES (?, ?)`, c.path, c.hint)
-	}
 	now, _ := time.Parse(time.RFC3339, "2026-12-27T10:31:00+13:00")
 
 	model := &fakeModel{}
-	// 10:15 waits for its capture summary, and blocks 10:00.
-	if err := srv.writePeriodSummary(ctx, model, now); !errors.Is(err, errNoSummaryToWrite) || len(model.periods) != 0 {
-		t.Fatalf("with 10:15's capture not summarised: %v, asked of %d", err, len(model.periods))
-	}
-	// Then goes ahead without it.
-	now = now.Add(periodWait)
 	for range 5 {
 		if err := srv.writePeriodSummary(ctx, model, now); errors.Is(err, errNoSummaryToWrite) {
 			break
@@ -68,9 +56,6 @@ func TestWritePeriodSummaries(t *testing.T) {
 	// Lines de-duplicated, no 1Password, no wordless lines.
 	if p.Text != "func tax()\nFile Edit View\nDear Bob\n" {
 		t.Errorf("10:00 text %q", p.Text)
-	}
-	if strings.Join(p.Hints, "|") != "Code editor with Go|An email from Acme" {
-		t.Errorf("10:00 hints %q, want each capture's, none of 1Password", p.Hints)
 	}
 
 	got, err := srv.LoadPeriodSummaries(ctx, time.Date(2026, 12, 27, 0, 0, 0, 0, now.Location()))
@@ -95,22 +80,5 @@ func TestPeriodShownText(t *testing.T) {
 	}
 	if in.Windows[0].Captures != 2 {
 		t.Errorf("windows %+v", in.Windows)
-	}
-}
-
-func TestPeriodShownHints(t *testing.T) {
-	// Too many hints: taken across the period, not just the start.
-	var caps []periodCapture
-	for i := range 40 {
-		caps = append(caps, periodCapture{Fullpath: string(rune('a' + i)), App: "Figma",
-			Hint: strings.Repeat("x", 90) + string(rune('A'+i))})
-	}
-	in := periodShown(caps, nil)
-	n := 0
-	for _, h := range in.Hints {
-		n += len(h) + 1
-	}
-	if n > periodHintChars || len(in.Hints) < 5 || in.Hints[0] != caps[0].Hint || in.Hints[len(in.Hints)-1] == caps[len(in.Hints)-1].Hint {
-		t.Errorf("%d hints of %d chars, want them spread across the period within %d", len(in.Hints), n, periodHintChars)
 	}
 }

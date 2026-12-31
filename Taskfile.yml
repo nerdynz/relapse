@@ -66,4 +66,4 @@ tasks:
   test:
     summary: Runs the view tests
     cmds:
-      - go test -run 'TestTimeline|TestViewerZoom|TestWebpRoundTrip|TestDeleteOldCaptures|TestUnchangedScreenSharesFile|TestText|TestRecognizeText|TestWriteSummaries|TestFrontWindow|TestSettingsReading|TestSummaryToggle|TestOldEntriesTable' .
+      - go test -run 'TestTimeline|TestViewerZoom|TestWebpRoundTrip|TestDeleteOldCaptures|TestUnchangedScreenSharesFile|TestText|TestRecognizeText|TestUntilNextPeriod|TestWritePeriodSummaries|TestFrontWindow|TestSettingsReading|TestOldEntriesTable' .

@@ -40,10 +40,6 @@ func (f *fakeDays) EntryCapture(context.Context, glanceEntry) (int, bool, error)
 func (f *fakeDays) urlAccessProblem() string { return "" }
 func (f *fakeDays) askURLAccess()            {}
 
-func (f *fakeDays) LoadCaptureSummary(context.Context, string) (*captureSummary, error) {
-	return nil, nil
-}
-
 func (f *fakeDays) last() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -205,29 +201,6 @@ func TestRecordButton(t *testing.T) {
 	for _, label := range []string{"Capture Screen", "Follow Captures (⌘F)"} {
 		if r, ok := tt.Find(label); !ok || r.X+r.W > 720 {
 			t.Errorf("%s at %v, want it inside the window", label, r)
-		}
-	}
-}
-
-// TestSummaryToggle: the button next to the time hides and shows the summary.
-func TestSummaryToggle(t *testing.T) {
-	m := newMainUI(&fakeDays{})
-	tt := ui.NewTester(m.view, 1200, 700)
-	settle(t, tt, m, func() bool { return m.day.Peek() != nil })
-	if _, ok := tt.Find("Toggle Summary"); ok {
-		t.Error("a summary button without a summary")
-	}
-	m.viewer.summary.Set(&captureSummary{Description: "Review pull request fixing GST rounding", Project: "invoice-api"})
-	tt.Frame()
-	for _, shown := range []bool{true, false, true} {
-		if got := tt.HasText("Review pull request fixing GST rounding"); got != shown {
-			t.Fatalf("summary shown %v, want %v", got, shown)
-		}
-		if tt.Checked("Toggle Summary") != shown {
-			t.Errorf("button checked %v, want %v", !shown, shown)
-		}
-		if err := tt.Click("Toggle Summary"); err != nil {
-			t.Fatal(err)
 		}
 	}
 }
